@@ -1,3 +1,4 @@
+import type { AdminPermission, AdminRole } from '../types';
 import { auth } from './firebase';
 
 export async function adminFetch(input: string, init: RequestInit = {}): Promise<Response> {
@@ -15,15 +16,25 @@ export async function adminFetch(input: string, init: RequestInit = {}): Promise
   return fetch(input, { ...init, headers });
 }
 
+export type AuditActionType =
+  | 'verification_approved'
+  | 'verification_rejected'
+  | 'news_published'
+  | 'news_deleted'
+  | 'post_deleted'
+  | 'comment_deleted'
+  | 'message_deleted'
+  | 'privilege_updated'
+  | 'privilege_revoked'
+  | 'forum_board_created'
+  | 'forum_board_updated'
+  | 'forum_board_deleted'
+  | 'chat_room_created'
+  | 'chat_room_updated'
+  | 'chat_room_deleted';
+
 export async function recordAdminAuditEvent(payload: {
-  action:
-    | 'verification_approved'
-    | 'verification_rejected'
-    | 'news_published'
-    | 'news_deleted'
-    | 'post_deleted'
-    | 'comment_deleted'
-    | 'message_deleted';
+  action: AuditActionType;
   targetType: string;
   targetId: string;
   targetLabel?: string;
@@ -39,12 +50,69 @@ export async function recordAdminAuditEvent(payload: {
   }
 }
 
+export const PERMISSION_CATALOG: {
+  key: AdminPermission;
+  label: string;
+  description: string;
+}[] = [
+  {
+    key: 'create_forums',
+    label: 'Create Forums',
+    description: 'Create, lock, edit, and delete forum boards.',
+  },
+  {
+    key: 'create_rooms',
+    label: 'Create Chat Rooms',
+    description: 'Create constituency rooms and control access scope.',
+  },
+  {
+    key: 'moderate_content',
+    label: 'Moderate Content',
+    description: 'Review reports, resolve cases, and remove messages/posts.',
+  },
+  {
+    key: 'publish_news',
+    label: 'Publish News',
+    description: 'Publish and delete official news briefings.',
+  },
+  {
+    key: 'verify_voters',
+    label: 'Verify Voters',
+    description: 'Approve or reject member PVC verification submissions.',
+  },
+  {
+    key: 'manage_settings',
+    label: 'Manage Settings',
+    description: 'Update banners, support contact, and platform toggles.',
+  },
+];
+
+export interface AdminIdentity {
+  uid: string;
+  email: string;
+  role: AdminRole;
+  permissions: AdminPermission[];
+  isSuperAdmin: boolean;
+}
+
+export interface AdminRoleRecord {
+  id: number;
+  uid: string;
+  email: string;
+  displayName: string | null;
+  role: AdminRole;
+  permissions: AdminPermission[];
+  updatedByEmail: string | null;
+  lastSeenAt: string;
+}
+
 export interface AdminOverview {
   auditLogsCount: number;
   openCasesCount: number;
   resolvedCasesCount: number;
   memberNotesCount: number;
   settingsCount: number;
+  adminUsersCount: number;
 }
 
 export interface AdminAuditLog {

@@ -13,19 +13,120 @@ function sanitizeDbError(label: string, error: unknown): Error {
   return new Error('Database request failed. Please try again later.', { cause: error });
 }
 
-export async function upsertAdminUser(uid: string, email: string, role: 'admin' | 'member') {
+export type StoredAdminRole = 'super_admin' | 'admin' | 'moderator' | 'member';
+
+export function parsePermissionsJson(raw?: string | null): string[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function getAdminUserByUid(uid: string) {
   try {
     const [row] = await db
+      .select()
+      .from(adminUsers)
+      .where(eq(adminUsers.uid, uid))
+      .limit(1);
+    return row ?? null;
+  } catch (error) {
+    throw sanitizeDbError('getAdminUserByUid', error);
+  }
+}
+
+export async function listAdminUsers() {
+  try {
+    const rows = await db
+      .select()
+      .from(adminUsers)
+      .orderBy(desc(adminUsers.lastSeenAt))
+      .limit(150);
+    return rows.map((row) => ({
+      ...row,
+      permissions: parsePermissionsJson(row.permissions),
+    }));
+  } catch (error) {
+    throw sanitizeDbError('listAdminUsers', error);
+  }
+}
+
+export async function upsertAdminUser(
+  uid: string,
+  email: string,
+  role: StoredAdminRole,
+  options?: { displayName?: string; permissions?: string[]; updatedByEmail?: string },
+) {
+  try {
+    const existing = await getAdminUserByUid(uid);
+    const nextPermissions = options?.permissions
+      ? JSON.stringify(Array.from(new Set(options.permissions)))
+      : existing?.permissions ?? '[]';
+    const nextRole: StoredAdminRole =
+      existing && existing.role === 'super_admin' ? 'super_admin' : role;
+    const [row] = await db
       .insert(adminUsers)
-      .values({ uid, email, role, lastSeenAt: new Date() })
+      .values({
+        uid: uid.slice(0, 128),
+        email: email.slice(0, 180),
+        displayName: options?.displayName ? options.displayName.slice(0, 120) : null,
+        role: nextRole,
+        permissions: nextPermissions,
+        updatedByEmail: options?.updatedByEmail ? options.updatedByEmail.slice(0, 180) : null,
+        lastSeenAt: new Date(),
+      })
       .onConflictDoUpdate({
         target: adminUsers.uid,
-        set: { email, role, lastSeenAt: new Date() },
+        set: {
+          email: email.slice(0, 180),
+          ...(options?.displayName !== undefined
+            ? { displayName: options.displayName ? options.displayName.slice(0, 120) : null }
+            : {}),
+          role: nextRole,
+          ...(options?.permissions !== undefined ? { permissions: nextPermissions } : {}),
+          ...(options?.updatedByEmail !== undefined
+            ? { updatedByEmail: options.updatedByEmail.slice(0, 180) }
+            : {}),
+          lastSeenAt: new Date(),
+        },
       })
       .returning();
-    return row;
+    return {
+      ...row,
+      permissions: parsePermissionsJson(row.permissions),
+    };
   } catch (error) {
     throw sanitizeDbError('upsertAdminUser', error);
+  }
+}
+
+export async function upsertAdminRole(input: {
+  uid: string;
+  email: string;
+  displayName?: string;
+  role: StoredAdminRole;
+  permissions: string[];
+  updatedByEmail: string;
+}) {
+  return upsertAdminUser(input.uid, input.email, input.role, {
+    displayName: input.displayName,
+    permissions: input.permissions,
+    updatedByEmail: input.updatedByEmail,
+  });
+}
+
+export async function deleteAdminRole(uid: string) {
+  try {
+    const [row] = await db
+      .delete(adminUsers)
+      .where(eq(adminUsers.uid, uid))
+      .returning();
+    return row ?? null;
+  } catch (error) {
+    throw sanitizeDbError('deleteAdminRole', error);
   }
 }
 
@@ -42,6 +143,7 @@ export async function getAdminOverview() {
       .where(eq(moderationCases.status, 'resolved'));
     const [notesTotal] = await db.select({ value: count() }).from(adminMemberNotes);
     const [settingsTotal] = await db.select({ value: count() }).from(platformSettings);
+    const [adminsTotal] = await db.select({ value: count() }).from(adminUsers);
 
     return {
       auditLogsCount: Number(auditTotal?.value ?? 0),
@@ -49,6 +151,7 @@ export async function getAdminOverview() {
       resolvedCasesCount: Number(resolvedCases?.value ?? 0),
       memberNotesCount: Number(notesTotal?.value ?? 0),
       settingsCount: Number(settingsTotal?.value ?? 0),
+      adminUsersCount: Number(adminsTotal?.value ?? 0),
     };
   } catch (error) {
     throw sanitizeDbError('getAdminOverview', error);

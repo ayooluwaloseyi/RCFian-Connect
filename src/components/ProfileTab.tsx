@@ -23,6 +23,7 @@ import { VerificationBadge } from './VerificationBadge';
 interface ProfileTabProps {
   firebaseUser: FirebaseUser | null;
   profile: UserPrivate | null;
+  isAdmin?: boolean;
   onOpenAuth: () => void;
   onOpenOnboarding: () => void;
   onOpenReupload: () => void;
@@ -32,6 +33,7 @@ interface ProfileTabProps {
 export function ProfileTab({
   firebaseUser,
   profile,
+  isAdmin,
   onOpenAuth,
   onOpenOnboarding,
   onOpenReupload,
@@ -39,7 +41,8 @@ export function ProfileTab({
 }: ProfileTabProps) {
   const [studioOpen, setStudioOpen] = useState(false);
 
-  const showAdminQueue = isAdminEmail(firebaseUser?.email, firebaseUser?.emailVerified);
+  const showAdminQueue =
+    Boolean(isAdmin) || isAdminEmail(firebaseUser?.email, firebaseUser?.emailVerified);
 
   if (!firebaseUser) {
     return (
@@ -116,7 +119,10 @@ export function ProfileTab({
         {showAdminQueue && (
           <>
             <AdminQueuePanel adminEmail={firebaseUser.email || ADMIN_EMAIL} />
-            <AdminBackendConsole adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+            <AdminBackendConsole
+              adminEmail={firebaseUser.email || ADMIN_EMAIL}
+              currentUid={firebaseUser.uid}
+            />
           </>
         )}
       </div>
@@ -262,7 +268,10 @@ export function ProfileTab({
       {showAdminQueue && (
         <>
           <AdminQueuePanel adminEmail={firebaseUser.email || ADMIN_EMAIL} />
-          <AdminBackendConsole adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+          <AdminBackendConsole
+            adminEmail={firebaseUser.email || ADMIN_EMAIL}
+            currentUid={firebaseUser.uid}
+          />
         </>
       )}
 

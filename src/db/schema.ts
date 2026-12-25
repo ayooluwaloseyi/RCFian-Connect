@@ -4,7 +4,10 @@ export const adminUsers = pgTable('admin_users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
+  displayName: text('display_name'),
   role: text('role').notNull().default('member'),
+  permissions: text('permissions').notNull().default('[]'),
+  updatedByEmail: text('updated_by_email'),
   lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
 });
 

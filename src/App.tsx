@@ -37,9 +37,19 @@ export default function App() {
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('auth');
   const [gateAction, setGateAction] = useState<string | null>(null);
   const [pendingDmPeer, setPendingDmPeer] = useState<DmPeer | null>(null);
+  const [isDelegatedAdmin, setIsDelegatedAdmin] = useState(false);
+  const [announcementBanner, setAnnouncementBanner] = useState('');
 
   useEffect(() => {
     testConnection().catch(() => {});
+    fetch('/api/public/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data.announcementBanner === 'string') {
+          setAnnouncementBanner(data.announcementBanner);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -48,11 +58,33 @@ export default function App() {
       setAuthReady(true);
       if (!user) {
         setProfile(null);
+        setIsDelegatedAdmin(false);
         setProfileLoaded(true);
       }
     });
     return unsub;
   }, []);
+
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !firebaseUser.emailVerified) {
+      setIsDelegatedAdmin(false);
+      return;
+    }
+    const unsub = onSnapshot(
+      doc(db, 'admins', firebaseUser.uid),
+      (snap) => {
+        const data = snap.data();
+        setIsDelegatedAdmin(
+          snap.exists() &&
+            (data?.role === 'admin' || data?.role === 'moderator' || data?.role === 'super_admin'),
+        );
+      },
+      () => {
+        setIsDelegatedAdmin(false);
+      },
+    );
+    return unsub;
+  }, [authReady, firebaseUser]);
 
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
@@ -95,6 +127,8 @@ export default function App() {
   }, [authReady, firebaseUser]);
 
   const isVerified = profile?.verificationStatus === 'verified';
+  const isSuperAdmin = isAdminEmail(firebaseUser?.email, firebaseUser?.emailVerified);
+  const isAnyAdmin = isSuperAdmin || isDelegatedAdmin;
 
   function openAuth(mode: AuthModalMode) {
     setAuthModalMode(mode);
@@ -166,6 +200,11 @@ export default function App() {
 
         {/* Main Content Viewport */}
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 pt-6 pb-24 md:pb-12">
+          {announcementBanner && (
+            <div className="mb-5 px-4 py-3 rounded-xl bg-[#e7f4ee] border border-[#b7dfcb] text-xs font-semibold text-[#0b3d28]">
+              {announcementBanner}
+            </div>
+          )}
           {!authReady || (firebaseUser && !profileLoaded) ? (
             <div className="py-24 flex flex-col items-center justify-center gap-4 text-[#52635a]">
               <span className="w-16 h-16 rounded-full overflow-hidden bg-white ring-1 ring-[#dfe6e2] shadow-sm flex items-center justify-center">
@@ -181,12 +220,12 @@ export default function App() {
               </div>
             </div>
           ) : activeTab === 'news' ? (
-            <NewsTab isAdmin={isAdminEmail(firebaseUser?.email, firebaseUser?.emailVerified)} />
+            <NewsTab isAdmin={isAnyAdmin} />
           ) : activeTab === 'forum' ? (
             <ForumTab
               profile={profile}
               isVerified={isVerified}
-              isAdmin={isAdminEmail(firebaseUser?.email, firebaseUser?.emailVerified)}
+              isAdmin={isAnyAdmin}
               onRequireVerify={(actionLabel) => setGateAction(actionLabel)}
             />
           ) : activeTab === 'chat' ? (
@@ -194,7 +233,7 @@ export default function App() {
               currentUid={firebaseUser?.uid ?? null}
               profile={profile}
               isVerified={isVerified}
-              isAdmin={isAdminEmail(firebaseUser?.email, firebaseUser?.emailVerified)}
+              isAdmin={isAnyAdmin}
               onRequireVerify={(actionLabel) => setGateAction(actionLabel)}
               initialDmPeer={pendingDmPeer}
               onClearInitialDmPeer={() => setPendingDmPeer(null)}
@@ -203,6 +242,7 @@ export default function App() {
             <ProfileTab
               firebaseUser={firebaseUser}
               profile={profile}
+              isAdmin={isAnyAdmin}
               onOpenAuth={() => openAuth('auth')}
               onOpenOnboarding={() => openAuth('onboarding')}
               onOpenReupload={() => openAuth('reupload')}

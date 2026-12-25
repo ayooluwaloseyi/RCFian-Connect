@@ -31,7 +31,14 @@ import { INITIAL_SEED_FORUM_POSTS } from '../data/civicContent';
 import { NIGERIAN_STATES } from '../data/nigeriaLocations';
 import { FORUM_TOPICS, formatRelativeTime, getInitials } from '../lib/constants';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
-import type { ForumComment, ForumPost, ForumTopic, UserPrivate } from '../types';
+import type {
+  ForumBoard,
+  ForumBoardScope,
+  ForumComment,
+  ForumPost,
+  ForumTopic,
+  UserPrivate,
+} from '../types';
 import { VerificationBadge } from './VerificationBadge';
 
 interface ForumTabProps {
@@ -62,6 +69,8 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
   const [searchQuery, setSearchQuery] = useState('');
 
   const [posts, setPosts] = useState<ForumPost[]>([]);
+  const [boards, setBoards] = useState<ForumBoard[]>([]);
+  const [selectedBoardId, setSelectedBoardId] = useState<string>('all');
   const [upvotedPostIds, setUpvotedPostIds] = useState<Set<string>>(new Set());
   const [loadingPosts, setLoadingPosts] = useState(true);
 
@@ -69,6 +78,7 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
   const [composerOpen, setComposerOpen] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newTopic, setNewTopic] = useState<ForumTopic>('Elections');
+  const [newBoardId, setNewBoardId] = useState<string>('');
   const [newBody, setNewBody] = useState('');
   const [posting, setPosting] = useState(false);
   const [postError, setPostError] = useState('');
@@ -105,6 +115,8 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
             authorState: String(data.authorState || 'Nigeria'),
             authorLga: String(data.authorLga || ''),
             topic: data.topic as ForumTopic,
+            boardId: data.boardId ? String(data.boardId) : undefined,
+            boardName: data.boardName ? String(data.boardName) : undefined,
             title: String(data.title || ''),
             body: String(data.body || ''),
             upvoteCount: Number(data.upvoteCount || 0),
@@ -124,6 +136,39 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
     );
     return unsub;
   }, []);
+
+  // Live subscription to admin-created custom forum boards
+  useEffect(() => {
+    const allowedScopes: ForumBoardScope[] = isAdmin
+      ? ['all', 'verified', 'isolo', 'ejigbo', 'admin']
+      : ['all', 'verified', 'isolo', 'ejigbo'];
+    const q = query(
+      collection(db, 'forum_boards'),
+      where('accessScope', 'in', allowedScopes),
+      limit(50),
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows: ForumBoard[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            name: String(data.name || ''),
+            description: String(data.description || ''),
+            accessScope: (data.accessScope || 'all') as ForumBoardScope,
+            locked: Boolean(data.locked),
+            createdBy: data.createdBy ? String(data.createdBy) : undefined,
+            createdAt: data.createdAt,
+            updatedAt: data.updatedAt,
+          };
+        });
+        setBoards(rows);
+      },
+      () => {},
+    );
+    return unsub;
+  }, [isAdmin]);
 
   // Load current user's upvotes from forum_upvotes (one upvote per user per post)
   const currentUid = profile?.uid;
@@ -207,6 +252,7 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
   const displayedPosts = useMemo(() => {
     const term = searchQuery.trim().toLowerCase();
     const filtered = allPosts.filter((p) => {
+      if (selectedBoardId !== 'all' && p.boardId !== selectedBoardId) return false;
       if (selectedState !== 'All Nigeria' && p.authorState !== selectedState) return false;
       if (selectedTopic !== 'All' && p.topic !== selectedTopic) return false;
       if (!term) return true;
@@ -224,11 +270,11 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
       }
       return getMillis(b.createdAt) - getMillis(a.createdAt);
     });
-  }, [allPosts, selectedState, selectedTopic, searchQuery, sortMode]);
+  }, [allPosts, selectedBoardId, selectedState, selectedTopic, searchQuery, sortMode]);
 
   async function handleCreatePost(e: React.FormEvent) {
     e.preventDefault();
-    if (!isVerified || !profile) {
+    if ((!isVerified && !isAdmin) || !profile) {
       onRequireVerify('create a forum post');
       return;
     }
@@ -242,10 +288,16 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
       return;
     }
 
+    const chosenBoard = newBoardId ? boards.find((b) => b.id === newBoardId) : undefined;
+    if (chosenBoard?.locked && !isAdmin) {
+      setPostError('This forum board is currently locked by administrators.');
+      return;
+    }
+
     setPosting(true);
     try {
       const postRef = doc(collection(db, 'forum_posts'));
-      await setDoc(postRef, {
+      const payload: Record<string, unknown> = {
         id: postRef.id,
         authorId: profile.uid,
         authorName: profile.fullName,
@@ -258,12 +310,17 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
         commentCount: 0,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (chosenBoard) {
+        payload.boardId = chosenBoard.id;
+        payload.boardName = chosenBoard.name.slice(0, 80);
+      }
+      await setDoc(postRef, payload);
       setNewTitle('');
       setNewBody('');
       setComposerOpen(false);
     } catch (err) {
-      setPostError('Could not publish post. Confirm your Verified Voter status and try again.');
+      setPostError('Could not publish post. Confirm your access privileges and try again.');
       handleFirestoreError(err, OperationType.CREATE, 'forum_posts');
     } finally {
       setPosting(false);
@@ -719,6 +776,49 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
         </div>
       </div>
 
+      {/* Custom Forum Boards Bar (when Super Admin creates custom forums) */}
+      {boards.length > 0 && (
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0"
+          role="tablist"
+          aria-label="Filter forum by board"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={selectedBoardId === 'all'}
+            onClick={() => setSelectedBoardId('all')}
+            className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border ${
+              selectedBoardId === 'all'
+                ? 'bg-[#111d17] border-[#111d17] text-white'
+                : 'bg-white border-[#dfe6e2] text-[#52635a] hover:text-[#111d17]'
+            }`}
+          >
+            All Forums
+          </button>
+          {boards.map((board) => {
+            const active = selectedBoardId === board.id;
+            return (
+              <button
+                key={board.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSelectedBoardId(board.id)}
+                className={`min-h-[36px] px-3.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 border inline-flex items-center gap-1.5 ${
+                  active
+                    ? 'bg-[#111d17] border-[#111d17] text-white'
+                    : 'bg-white border-[#dfe6e2] text-[#52635a] hover:text-[#111d17]'
+                }`}
+              >
+                {board.locked && <Lock className="w-3 h-3" />}
+                <span>{board.name}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Topic Filter Chips */}
       <div
         className="flex items-center gap-1.5 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0"
@@ -799,9 +899,16 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
                       </div>
                     </div>
                   </div>
-                  <span className="text-xs font-semibold text-[#006b40] whitespace-nowrap shrink-0">
-                    {post.topic}
-                  </span>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span className="text-xs font-semibold text-[#006b40] whitespace-nowrap">
+                      {post.topic}
+                    </span>
+                    {post.boardName && (
+                      <span className="text-[10px] font-medium text-[#52635a] bg-[#f2f6f4] border border-[#dfe6e2] px-2 py-0.5 rounded">
+                        {post.boardName}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <h2
@@ -921,22 +1028,46 @@ export function ForumTab({ profile, isVerified, isAdmin, onRequireVerify }: Foru
               </div>
             )}
 
-            <div>
-              <label htmlFor="forum-topic" className="block text-xs font-semibold text-[#111d17] mb-1.5">
-                Topic
-              </label>
-              <select
-                id="forum-topic"
-                value={newTopic}
-                onChange={(e) => setNewTopic(e.target.value as ForumTopic)}
-                className="w-full min-h-[44px] px-3 rounded-xl border border-[#dfe6e2] bg-white text-sm focus:border-[#008751] focus:outline-none"
-              >
-                {FORUM_TOPICS.map((t) => (
-                  <option key={t} value={t}>
-                    {t}
-                  </option>
-                ))}
-              </select>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="forum-topic" className="block text-xs font-semibold text-[#111d17] mb-1.5">
+                  Topic
+                </label>
+                <select
+                  id="forum-topic"
+                  value={newTopic}
+                  onChange={(e) => setNewTopic(e.target.value as ForumTopic)}
+                  className="w-full min-h-[44px] px-3 rounded-xl border border-[#dfe6e2] bg-white text-sm focus:border-[#008751] focus:outline-none"
+                >
+                  {FORUM_TOPICS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {boards.length > 0 && (
+                <div>
+                  <label htmlFor="forum-board" className="block text-xs font-semibold text-[#111d17] mb-1.5">
+                    Forum Board
+                  </label>
+                  <select
+                    id="forum-board"
+                    value={newBoardId}
+                    onChange={(e) => setNewBoardId(e.target.value)}
+                    className="w-full min-h-[44px] px-3 rounded-xl border border-[#dfe6e2] bg-white text-sm focus:border-[#008751] focus:outline-none"
+                  >
+                    <option value="">General Forum</option>
+                    {boards
+                      .filter((b) => !b.locked || isAdmin)
+                      .map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
             </div>
 
             <div>

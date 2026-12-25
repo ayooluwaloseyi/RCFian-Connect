@@ -62,6 +62,30 @@ export interface NewsArticle {
   isSeed?: boolean;
 }
 
+export type AdminRole = 'super_admin' | 'admin' | 'moderator' | 'member';
+
+export type AdminPermission =
+  | 'manage_privileges'
+  | 'create_forums'
+  | 'create_rooms'
+  | 'moderate_content'
+  | 'publish_news'
+  | 'verify_voters'
+  | 'manage_settings';
+
+export type ForumBoardScope = 'all' | 'verified' | 'isolo' | 'ejigbo' | 'admin';
+
+export interface ForumBoard {
+  id: string;
+  name: string;
+  description: string;
+  accessScope: ForumBoardScope;
+  locked: boolean;
+  createdBy?: string;
+  createdAt?: Timestamp | string;
+  updatedAt?: Timestamp | string;
+}
+
 export interface ForumPost {
   id: string;
   authorId: string;
@@ -69,6 +93,8 @@ export interface ForumPost {
   authorState: string;
   authorLga: string;
   topic: ForumTopic;
+  boardId?: string;
+  boardName?: string;
   title: string;
   body: string;
   upvoteCount: number;

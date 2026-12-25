@@ -31,10 +31,13 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isSuperAdmin() {
+      return isVerifiedEmail() && request.auth.token.email.lower() == 'ayozbam@gmail.com';
+    }
+
     function isAdmin() {
-      return isVerifiedEmail() && (
-        request.auth.token.email.lower() == 'ayozbam@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      return isSuperAdmin() || (
+        isVerifiedEmail() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
 
@@ -78,6 +81,17 @@ service cloud.firestore {
           (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'isolo' && (isAdmin() || isIsoloMember())) ||
           (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'ejigbo' && (isAdmin() || isEjigboMember()))
         ));
+    }
+
+    function canPostInForumBoard(boardId) {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/forum_boards/$(boardId)) &&
+        get(/databases/$(database)/documents/forum_boards/$(boardId)).data.locked == false && (
+          (get(/databases/$(database)/documents/forum_boards/$(boardId)).data.accessScope in ['all', 'verified'] && isVerifiedVoter()) ||
+          (get(/databases/$(database)/documents/forum_boards/$(boardId)).data.accessScope == 'isolo' && isIsoloMember()) ||
+          (get(/databases/$(database)/documents/forum_boards/$(boardId)).data.accessScope == 'ejigbo' && isEjigboMember())
+        )
+      );
     }
 
     function isValidPhone(phone) {
@@ -163,13 +177,15 @@ service cloud.firestore {
 
     function isValidForumPostRecord(data, postId) {
       return data.keys().hasAll(['id', 'authorId', 'authorName', 'authorState', 'authorLga', 'topic', 'title', 'body', 'upvoteCount', 'commentCount', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorState', 'authorLga', 'topic', 'title', 'body', 'upvoteCount', 'commentCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorState', 'authorLga', 'topic', 'boardId', 'boardName', 'title', 'body', 'upvoteCount', 'commentCount', 'createdAt', 'updatedAt']) &&
         data.id == postId &&
         data.authorId is string && isValidId(data.authorId) &&
         data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
         data.authorState is string && data.authorState.size() >= 2 && data.authorState.size() <= 40 &&
         data.authorLga is string && data.authorLga.size() >= 2 && data.authorLga.size() <= 80 &&
         data.topic in ['Infrastructure', 'Education', 'Elections', 'Healthcare', 'Security', 'Economy'] &&
+        (!('boardId' in data) || isValidId(data.boardId)) &&
+        (!('boardName' in data) || (data.boardName is string && data.boardName.size() >= 2 && data.boardName.size() <= 80)) &&
         data.title is string && data.title.size() >= 4 && data.title.size() <= 160 &&
         data.body is string && data.body.size() >= 10 && data.body.size() <= 3000 &&
         data.upvoteCount is int && data.upvoteCount >= 0 &&
@@ -220,11 +236,22 @@ service cloud.firestore {
       allow get: if true;
     }
 
-    // Admin registry (read-only by owner or admin; never self-written)
+    // Admin registry (managed strictly by Super Admin; read by owner or admin)
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
-      allow create, update, delete: if false;
+      allow list: if isAdmin() && existing().role in ['super_admin', 'admin', 'moderator'];
+      allow create, update: if isValidId(userId) &&
+        isSuperAdmin() &&
+        incoming().keys().hasAll(['uid', 'email', 'role', 'permissions', 'updatedAt', 'updatedBy']) &&
+        incoming().keys().hasOnly(['uid', 'email', 'displayName', 'role', 'permissions', 'updatedAt', 'updatedBy']) &&
+        incoming().uid == userId &&
+        incoming().email is string && incoming().email.size() >= 3 && incoming().email.size() <= 180 &&
+        (!('displayName' in incoming()) || (incoming().displayName is string && incoming().displayName.size() <= 120)) &&
+        incoming().role in ['admin', 'moderator'] &&
+        incoming().permissions is list && incoming().permissions.size() <= 12 &&
+        incoming().updatedBy == request.auth.token.email &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
     // Private user PII documents
@@ -418,12 +445,44 @@ service cloud.firestore {
       }
     }
 
+    // Admin-created custom forum boards
+    match /forum_boards/{boardId} {
+      allow get: if isValidId(boardId) && (existing().accessScope != 'admin' || isAdmin());
+      allow list: if existing().accessScope in ['all', 'verified', 'isolo', 'ejigbo'] || (existing().accessScope == 'admin' && isAdmin());
+      allow create: if isValidId(boardId) &&
+        isAdmin() &&
+        incoming().keys().hasAll(['id', 'name', 'description', 'accessScope', 'locked', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'name', 'description', 'accessScope', 'locked', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().id == boardId &&
+        incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+        incoming().description is string && incoming().description.size() >= 2 && incoming().description.size() <= 240 &&
+        incoming().accessScope in ['all', 'verified', 'isolo', 'ejigbo', 'admin'] &&
+        incoming().locked is bool &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(boardId) &&
+        isAdmin() &&
+        incoming().keys().hasAll(['id', 'name', 'description', 'accessScope', 'locked', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['id', 'name', 'description', 'accessScope', 'locked', 'createdBy', 'createdAt', 'updatedAt']) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+        incoming().description is string && incoming().description.size() >= 2 && incoming().description.size() <= 240 &&
+        incoming().accessScope in ['all', 'verified', 'isolo', 'ejigbo', 'admin'] &&
+        incoming().locked is bool &&
+        incoming().updatedAt == request.time;
+      allow delete: if isValidId(boardId) && isAdmin();
+    }
+
     // Flat Forum collections: forum_posts, forum_upvotes (one per user/post), forum_comments
     match /forum_posts/{postId} {
       allow get: if isValidId(postId);
       allow list: if existing().topic in ['Infrastructure', 'Education', 'Elections', 'Healthcare', 'Security', 'Economy'];
       allow create: if isValidId(postId) &&
-        isVerifiedVoter() &&
+        (isAdmin() || isVerifiedVoter()) &&
+        (!('boardId' in incoming()) || canPostInForumBoard(incoming().boardId)) &&
         isValidForumPostRecord(incoming(), postId) &&
         incoming().authorId == request.auth.uid &&
         incoming().upvoteCount == 0 &&

@@ -6,20 +6,31 @@ import { createServer as createViteServer } from 'vite';
 import {
   createAuditLog,
   createMemberNote,
+  deleteAdminRole,
   deleteMemberNote,
   deleteModerationCase,
   getAdminOverview,
+  getAdminUserByUid,
   getPlatformSetting,
+  listAdminUsers,
   listAuditLogs,
   listMemberNotes,
   listModerationCases,
   listPlatformSettings,
   updateModerationCase,
-  upsertAdminUser,
+  upsertAdminRole,
   upsertModerationCaseFromReport,
   upsertPlatformSetting,
 } from './src/db/adminQueries.ts';
-import { requireAdmin, requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  ALL_ADMIN_PERMISSIONS,
+  SUPER_ADMIN_EMAIL,
+  requireAdmin,
+  requireAuth,
+  requirePermission,
+  requireSuperAdmin,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,6 +40,8 @@ const ALLOWED_SETTING_KEYS = new Set([
   'registration_open',
   'support_email',
   'moderation_notice',
+  'forum_posting_enabled',
+  'chat_enabled',
 ]);
 
 const ALLOWED_CASE_STATUSES = new Set(['open', 'investigating', 'resolved', 'dismissed']);
@@ -46,41 +59,59 @@ const ALLOWED_AUDIT_ACTIONS = new Set([
   'member_note_added',
   'member_note_deleted',
   'setting_updated',
+  'privilege_updated',
+  'privilege_revoked',
+  'forum_board_created',
+  'forum_board_updated',
+  'forum_board_deleted',
+  'chat_room_created',
+  'chat_room_updated',
+  'chat_room_deleted',
 ]);
+
+const ALLOWED_PERMISSION_SET = new Set<string>(ALL_ADMIN_PERMISSIONS);
+const UID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
 
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '512kb' }));
 
-  // Sync verified admin identity atomically on protected admin calls
-  app.use('/api/admin', requireAuth, requireAdmin, async (req: AuthRequest, res, next) => {
-    try {
-      await upsertAdminUser(req.user!.uid, req.user!.email ?? '', 'admin');
-      next();
-    } catch (error) {
-      console.error('Admin user sync failed:', error);
-      res.status(500).json({ error: 'Admin backend temporarily unavailable.' });
-    }
-  });
+  // Verify token and resolve Super Admin / delegated Admin / Moderator identity
+  app.use('/api/admin', requireAuth, requireAdmin);
 
-  // Public non-sensitive platform announcement & config
+  // Public non-sensitive platform announcement & feature toggles
   app.get('/api/public/config', async (_req, res) => {
     try {
-      const [banner, regOpen, supportEmail] = await Promise.all([
+      const [banner, regOpen, supportEmail, forumEnabled, chatEnabled] = await Promise.all([
         getPlatformSetting('announcement_banner'),
         getPlatformSetting('registration_open'),
         getPlatformSetting('support_email'),
+        getPlatformSetting('forum_posting_enabled'),
+        getPlatformSetting('chat_enabled'),
       ]);
       res.json({
         announcementBanner: banner?.value ?? '',
         registrationOpen: regOpen ? regOpen.value !== 'false' : true,
         supportEmail: supportEmail?.value ?? '',
+        forumPostingEnabled: forumEnabled ? forumEnabled.value !== 'false' : true,
+        chatEnabled: chatEnabled ? chatEnabled.value !== 'false' : true,
       });
     } catch (error) {
       console.error('Failed to load public config:', error);
       res.status(500).json({ error: 'Unable to load platform configuration.' });
     }
+  });
+
+  // Current authenticated admin identity & active permissions
+  app.get('/api/admin/me', (req: AuthRequest, res) => {
+    res.json({
+      uid: req.user!.uid,
+      email: req.user!.email ?? '',
+      role: req.adminRole ?? 'moderator',
+      permissions: req.adminPermissions ?? [],
+      isSuperAdmin: req.adminRole === 'super_admin',
+    });
   });
 
   app.get('/api/admin/overview', async (_req, res) => {
@@ -93,10 +124,141 @@ async function startServer() {
     }
   });
 
+  // Role & Privilege Management (read by admins; write strictly by Super Admin)
+  app.get('/api/admin/privileges', async (_req, res) => {
+    try {
+      const rows = await listAdminUsers();
+      res.json({ users: rows, availablePermissions: ALL_ADMIN_PERMISSIONS });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Database request failed.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.put('/api/admin/privileges/:uid', requireSuperAdmin, async (req: AuthRequest, res) => {
+    try {
+      const uid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+      const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      const displayName =
+        typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : undefined;
+      const role = typeof req.body?.role === 'string' ? req.body.role.trim() : '';
+      const rawPerms: unknown[] = Array.isArray(req.body?.permissions)
+        ? req.body.permissions
+        : [];
+
+      if (!UID_PATTERN.test(uid) || !email || !email.includes('@') || email.length > 180) {
+        res.status(400).json({ error: 'Valid member UID and email address are required.' });
+        return;
+      }
+
+      if (!['admin', 'moderator', 'member'].includes(role)) {
+        res.status(400).json({ error: 'Role must be admin, moderator, or member.' });
+        return;
+      }
+
+      if (email === SUPER_ADMIN_EMAIL) {
+        res.status(400).json({ error: 'The primary Super Admin role cannot be modified.' });
+        return;
+      }
+
+      const existing = await getAdminUserByUid(uid);
+      if (existing?.email?.toLowerCase() === SUPER_ADMIN_EMAIL) {
+        res.status(400).json({ error: 'The primary Super Admin account is protected.' });
+        return;
+      }
+
+      if (role === 'member') {
+        await deleteAdminRole(uid);
+        await createAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email ?? '',
+          action: 'privilege_revoked',
+          targetType: 'privilege',
+          targetId: uid,
+          targetLabel: displayName || email,
+          details: 'Revoked delegated admin privileges (set to member).',
+        });
+        res.json({ revoked: true, uid });
+        return;
+      }
+
+      const sanitizedPermissions = Array.from(
+        new Set(
+          rawPerms
+            .filter((p): p is string => typeof p === 'string')
+            .filter((p) => ALLOWED_PERMISSION_SET.has(p) && p !== 'manage_privileges'),
+        ),
+      );
+
+      const saved = await upsertAdminRole({
+        uid,
+        email,
+        displayName,
+        role: role as 'admin' | 'moderator',
+        permissions: sanitizedPermissions,
+        updatedByEmail: req.user!.email ?? '',
+      });
+
+      await createAuditLog({
+        actorUid: req.user!.uid,
+        actorEmail: req.user!.email ?? '',
+        action: 'privilege_updated',
+        targetType: 'privilege',
+        targetId: uid,
+        targetLabel: displayName || email,
+        details: `Role: ${role} · Privileges: ${sanitizedPermissions.join(', ') || 'none'}`,
+      });
+
+      res.json({ user: saved });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Database request failed.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.delete('/api/admin/privileges/:uid', requireSuperAdmin, async (req: AuthRequest, res) => {
+    try {
+      const uid = typeof req.params.uid === 'string' ? req.params.uid.trim() : '';
+      if (!UID_PATTERN.test(uid)) {
+        res.status(400).json({ error: 'Invalid user UID.' });
+        return;
+      }
+
+      const existing = await getAdminUserByUid(uid);
+      if (!existing) {
+        res.status(404).json({ error: 'Role record not found.' });
+        return;
+      }
+      if (
+        existing.role === 'super_admin' ||
+        existing.email.toLowerCase() === SUPER_ADMIN_EMAIL
+      ) {
+        res.status(400).json({ error: 'Cannot revoke the primary Super Admin.' });
+        return;
+      }
+
+      await deleteAdminRole(uid);
+      await createAuditLog({
+        actorUid: req.user!.uid,
+        actorEmail: req.user!.email ?? '',
+        action: 'privilege_revoked',
+        targetType: 'privilege',
+        targetId: uid,
+        targetLabel: existing.displayName || existing.email,
+        details: `Removed ${existing.role} access`,
+      });
+
+      res.json({ deletedUid: uid });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : 'Database request failed.';
+      res.status(500).json({ error: msg });
+    }
+  });
+
   app.get('/api/admin/audit-logs', async (req, res) => {
     try {
-      const limitParam = Number(req.query.limit ?? 60);
-      const rows = await listAuditLogs(Number.isFinite(limitParam) ? limitParam : 60);
+      const limitParam = Number(req.query.limit ?? 80);
+      const rows = await listAuditLogs(Number.isFinite(limitParam) ? limitParam : 80);
       res.json({ logs: rows });
     } catch (error) {
       const msg = error instanceof Error ? error.message : 'Database request failed.';
@@ -109,7 +271,8 @@ async function startServer() {
       const action = typeof req.body?.action === 'string' ? req.body.action.trim() : '';
       const targetType = typeof req.body?.targetType === 'string' ? req.body.targetType.trim() : '';
       const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId.trim() : '';
-      const targetLabel = typeof req.body?.targetLabel === 'string' ? req.body.targetLabel.trim() : undefined;
+      const targetLabel =
+        typeof req.body?.targetLabel === 'string' ? req.body.targetLabel.trim() : undefined;
       const details = typeof req.body?.details === 'string' ? req.body.details.trim() : undefined;
 
       if (!ALLOWED_AUDIT_ACTIONS.has(action) || !targetType || !targetId) {
@@ -133,7 +296,7 @@ async function startServer() {
     }
   });
 
-  app.get('/api/admin/cases', async (req, res) => {
+  app.get('/api/admin/cases', requirePermission('moderate_content'), async (req, res) => {
     try {
       const status = typeof req.query.status === 'string' ? req.query.status : undefined;
       const rows = await listModerationCases(status);
@@ -144,112 +307,132 @@ async function startServer() {
     }
   });
 
-  app.post('/api/admin/cases/sync-report', async (req, res) => {
-    try {
-      const reportRefId = typeof req.body?.reportRefId === 'string' ? req.body.reportRefId.trim() : '';
-      const messageCollection = typeof req.body?.messageCollection === 'string' ? req.body.messageCollection.trim() : '';
-      const roomOrThreadId = typeof req.body?.roomOrThreadId === 'string' ? req.body.roomOrThreadId.trim() : '';
-      const messagePreview = typeof req.body?.messagePreview === 'string' ? req.body.messagePreview.trim() : '';
-      const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+  app.post(
+    '/api/admin/cases/sync-report',
+    requirePermission('moderate_content'),
+    async (req, res) => {
+      try {
+        const reportRefId =
+          typeof req.body?.reportRefId === 'string' ? req.body.reportRefId.trim() : '';
+        const messageCollection =
+          typeof req.body?.messageCollection === 'string'
+            ? req.body.messageCollection.trim()
+            : '';
+        const roomOrThreadId =
+          typeof req.body?.roomOrThreadId === 'string' ? req.body.roomOrThreadId.trim() : '';
+        const messagePreview =
+          typeof req.body?.messagePreview === 'string' ? req.body.messagePreview.trim() : '';
+        const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
 
-      if (
-        !reportRefId ||
-        !['chat_messages', 'direct_messages', 'manual'].includes(messageCollection) ||
-        !roomOrThreadId ||
-        !reason
-      ) {
-        res.status(400).json({ error: 'Invalid moderation case payload.' });
-        return;
+        if (
+          !reportRefId ||
+          !['chat_messages', 'direct_messages', 'manual'].includes(messageCollection) ||
+          !roomOrThreadId ||
+          !reason
+        ) {
+          res.status(400).json({ error: 'Invalid moderation case payload.' });
+          return;
+        }
+
+        const created = await upsertModerationCaseFromReport({
+          reportRefId,
+          messageCollection,
+          roomOrThreadId,
+          messagePreview: messagePreview || '(No preview)',
+          reason,
+        });
+        res.status(201).json({ created: Boolean(created), moderationCase: created });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Database request failed.';
+        res.status(500).json({ error: msg });
       }
+    },
+  );
 
-      const created = await upsertModerationCaseFromReport({
-        reportRefId,
-        messageCollection,
-        roomOrThreadId,
-        messagePreview: messagePreview || '(No preview)',
-        reason,
-      });
-      res.status(201).json({ created: Boolean(created), moderationCase: created });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Database request failed.';
-      res.status(500).json({ error: msg });
-    }
-  });
+  app.patch(
+    '/api/admin/cases/:id',
+    requirePermission('moderate_content'),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = Number(req.params.id);
+        const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+        const resolutionNote =
+          typeof req.body?.resolutionNote === 'string' ? req.body.resolutionNote.trim() : undefined;
 
-  app.patch('/api/admin/cases/:id', async (req: AuthRequest, res) => {
-    try {
-      const id = Number(req.params.id);
-      const status = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
-      const resolutionNote = typeof req.body?.resolutionNote === 'string' ? req.body.resolutionNote.trim() : undefined;
+        if (!Number.isInteger(id) || id <= 0 || !ALLOWED_CASE_STATUSES.has(status)) {
+          res.status(400).json({ error: 'Invalid moderation case update.' });
+          return;
+        }
 
-      if (!Number.isInteger(id) || id <= 0 || !ALLOWED_CASE_STATUSES.has(status)) {
-        res.status(400).json({ error: 'Invalid moderation case update.' });
-        return;
+        const updated = await updateModerationCase({
+          id,
+          status,
+          resolutionNote,
+          resolvedByEmail: req.user!.email ?? '',
+        });
+        if (!updated) {
+          res.status(404).json({ error: 'Moderation case not found.' });
+          return;
+        }
+
+        await createAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email ?? '',
+          action: 'case_updated',
+          targetType: 'report',
+          targetId: String(id),
+          targetLabel: updated.reason,
+          details: `Status set to ${status}${resolutionNote ? ` — ${resolutionNote}` : ''}`,
+        });
+
+        res.json({ moderationCase: updated });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Database request failed.';
+        res.status(500).json({ error: msg });
       }
+    },
+  );
 
-      const updated = await updateModerationCase({
-        id,
-        status,
-        resolutionNote,
-        resolvedByEmail: req.user!.email ?? '',
-      });
-      if (!updated) {
-        res.status(404).json({ error: 'Moderation case not found.' });
-        return;
+  app.delete(
+    '/api/admin/cases/:id',
+    requirePermission('moderate_content'),
+    async (req: AuthRequest, res) => {
+      try {
+        const id = Number(req.params.id);
+        if (!Number.isInteger(id) || id <= 0) {
+          res.status(400).json({ error: 'Invalid case ID.' });
+          return;
+        }
+
+        const deleted = await deleteModerationCase(id);
+        if (!deleted) {
+          res.status(404).json({ error: 'Moderation case not found.' });
+          return;
+        }
+
+        await createAuditLog({
+          actorUid: req.user!.uid,
+          actorEmail: req.user!.email ?? '',
+          action: 'case_deleted',
+          targetType: 'report',
+          targetId: String(id),
+          targetLabel: deleted.reason,
+        });
+
+        res.json({ deletedId: id });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : 'Database request failed.';
+        res.status(500).json({ error: msg });
       }
-
-      await createAuditLog({
-        actorUid: req.user!.uid,
-        actorEmail: req.user!.email ?? '',
-        action: 'case_updated',
-        targetType: 'report',
-        targetId: String(id),
-        targetLabel: updated.reason,
-        details: `Status set to ${status}${resolutionNote ? ` — ${resolutionNote}` : ''}`,
-      });
-
-      res.json({ moderationCase: updated });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Database request failed.';
-      res.status(500).json({ error: msg });
-    }
-  });
-
-  app.delete('/api/admin/cases/:id', async (req: AuthRequest, res) => {
-    try {
-      const id = Number(req.params.id);
-      if (!Number.isInteger(id) || id <= 0) {
-        res.status(400).json({ error: 'Invalid case ID.' });
-        return;
-      }
-
-      const deleted = await deleteModerationCase(id);
-      if (!deleted) {
-        res.status(404).json({ error: 'Moderation case not found.' });
-        return;
-      }
-
-      await createAuditLog({
-        actorUid: req.user!.uid,
-        actorEmail: req.user!.email ?? '',
-        action: 'case_deleted',
-        targetType: 'report',
-        targetId: String(id),
-        targetLabel: deleted.reason,
-      });
-
-      res.json({ deletedId: id });
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : 'Database request failed.';
-      res.status(500).json({ error: msg });
-    }
-  });
+    },
+  );
 
   app.get('/api/admin/member-notes', async (req, res) => {
     try {
-      const memberUid = typeof req.query.memberUid === 'string' && req.query.memberUid.trim()
-        ? req.query.memberUid.trim()
-        : undefined;
+      const memberUid =
+        typeof req.query.memberUid === 'string' && req.query.memberUid.trim()
+          ? req.query.memberUid.trim()
+          : undefined;
       const rows = await listMemberNotes(memberUid);
       res.json({ notes: rows });
     } catch (error) {
@@ -261,11 +444,14 @@ async function startServer() {
   app.post('/api/admin/member-notes', async (req: AuthRequest, res) => {
     try {
       const memberUid = typeof req.body?.memberUid === 'string' ? req.body.memberUid.trim() : '';
-      const memberName = typeof req.body?.memberName === 'string' ? req.body.memberName.trim() : '';
+      const memberName =
+        typeof req.body?.memberName === 'string' ? req.body.memberName.trim() : '';
       const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
 
       if (!memberUid || !memberName || note.length < 3) {
-        res.status(400).json({ error: 'Provide member UID, name, and a note (at least 3 characters).' });
+        res
+          .status(400)
+          .json({ error: 'Provide member UID, name, and a note (at least 3 characters).' });
         return;
       }
 
@@ -337,7 +523,7 @@ async function startServer() {
     }
   });
 
-  app.put('/api/admin/settings', async (req: AuthRequest, res) => {
+  app.put('/api/admin/settings', requirePermission('manage_settings'), async (req: AuthRequest, res) => {
     try {
       const key = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
       const value = typeof req.body?.value === 'string' ? req.body.value.trim() : '';
