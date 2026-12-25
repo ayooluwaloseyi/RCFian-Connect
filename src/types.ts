@@ -88,6 +88,18 @@ export interface ForumComment {
   createdAt?: Timestamp | string;
 }
 
+export type RoomAccessScope = 'all' | 'isolo' | 'ejigbo' | 'admin';
+
+export interface ChatRoom {
+  id: string;
+  name: string;
+  subtitle: string;
+  accessScope: RoomAccessScope;
+  createdBy?: string;
+  createdAt?: Timestamp | string;
+  isBuiltIn?: boolean;
+}
+
 export interface ChatMessage {
   id: string;
   channelId?: ChatChannelId;

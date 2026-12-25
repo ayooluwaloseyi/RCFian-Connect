@@ -128,6 +128,20 @@
       },
       "required": ["id", "roomId", "roomName", "senderId", "senderName", "senderState", "text", "createdAt"]
     },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "Oshodi-Isolo Constituency II chat room created by administrators with explicit privilege scope.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "subtitle": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "accessScope": { "type": "string", "enum": ["all", "isolo", "ejigbo", "admin"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "subtitle", "accessScope", "createdBy", "createdAt"]
+    },
     "DirectMessage": {
       "title": "DirectMessage",
       "description": "Private 1-on-1 direct message between two matched members.",
@@ -217,9 +231,13 @@
       "schema": { "$ref": "ForumComment" },
       "description": "Replies linked by postId, writable only by verified voters, deletable by admin."
     },
+    "/chat_rooms/{roomId}": {
+      "schema": { "$ref": "ChatRoom" },
+      "description": "Custom constituency chat rooms created and managed strictly by administrators."
+    },
     "/chat_messages/{messageId}": {
       "schema": { "$ref": "ChatMessage" },
-      "description": "Real-time national and Nigerian state room messages writable by verified voters."
+      "description": "Real-time Oshodi-Isolo Constituency II room messages with server-side privilege enforcement."
     },
     "/direct_messages/{messageId}": {
       "schema": { "$ref": "DirectMessage" },

@@ -14,6 +14,7 @@ import {
 import { ADMIN_EMAIL, getInitials, isAdminEmail } from '../lib/constants';
 import { auth } from '../lib/firebase';
 import type { DmPeer, UserPrivate } from '../types';
+import { AdminBackendConsole } from './AdminBackendConsole';
 import { AdminQueuePanel } from './AdminQueuePanel';
 import { CivicSvgStudio } from './CivicSvgStudio';
 import { ContactSyncCard } from './ContactSyncCard';
@@ -113,7 +114,10 @@ export function ProfileTab({
         </div>
 
         {showAdminQueue && (
-          <AdminQueuePanel adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+          <>
+            <AdminQueuePanel adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+            <AdminBackendConsole adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+          </>
         )}
       </div>
     );
@@ -254,9 +258,12 @@ export function ProfileTab({
         <span className="text-xs font-semibold text-[#008751] whitespace-nowrap">Launch</span>
       </button>
 
-      {/* Admin Verification Queue — STRICTLY visible only for [ADMIN_EMAIL] */}
+      {/* Admin Verification Queue & Backend Console — STRICTLY visible only for [ADMIN_EMAIL] */}
       {showAdminQueue && (
-        <AdminQueuePanel adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+        <>
+          <AdminQueuePanel adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+          <AdminBackendConsole adminEmail={firebaseUser.email || ADMIN_EMAIL} />
+        </>
       )}
 
       <CivicSvgStudio

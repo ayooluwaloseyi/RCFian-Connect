@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { recordAdminAuditEvent } from '../lib/adminApi';
 import {
   REJECTION_PRESETS,
   formatRelativeTime,
@@ -132,6 +133,13 @@ export function AdminQueuePanel({ adminEmail }: AdminQueuePanelProps) {
         }
       }
       await batch.commit();
+      void recordAdminAuditEvent({
+        action: 'verification_approved',
+        targetType: 'user',
+        targetId: member.uid,
+        targetLabel: member.fullName,
+        details: `${member.state} · ${member.lga}`,
+      });
     } catch (err) {
       setErrorMsg(`Failed to approve ${member.fullName}.`);
       handleFirestoreError(err, OperationType.UPDATE, `users/${member.uid}`);
@@ -181,6 +189,13 @@ export function AdminQueuePanel({ adminEmail }: AdminQueuePanelProps) {
         }
       }
       await batch.commit();
+      void recordAdminAuditEvent({
+        action: 'verification_rejected',
+        targetType: 'user',
+        targetId: rejectTarget.uid,
+        targetLabel: rejectTarget.fullName,
+        details: reason,
+      });
       setRejectTarget(null);
       setSelectedChip('');
       setCustomReason('');

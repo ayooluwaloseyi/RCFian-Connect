@@ -13,25 +13,33 @@ import {
 import {
   AlertCircle,
   Check,
-  ChevronDown,
   Flag,
   Hash,
   Loader2,
   Lock,
   MessageCircle,
-  Search,
+  Plus,
   Send,
   ShieldCheck,
+  Smile,
   Trash2,
   Users,
   X,
 } from 'lucide-react';
 import { INITIAL_SEED_CHAT_MESSAGES } from '../data/civicContent';
-import { NIGERIAN_STATES } from '../data/nigeriaLocations';
 import { formatRelativeTime, getInitials } from '../lib/constants';
 import { OperationType, db, handleFirestoreError } from '../lib/firebase';
 import { buildDmThreadId, roomSlugFromState } from '../lib/phoneHash';
-import type { ChatMessage, DirectMessage, DmPeer, SyncedContact, UserPrivate, VerificationStatus } from '../types';
+import type {
+  ChatMessage,
+  ChatRoom,
+  DirectMessage,
+  DmPeer,
+  RoomAccessScope,
+  SyncedContact,
+  UserPrivate,
+  VerificationStatus,
+} from '../types';
 import { FindContactsModal } from './FindContactsModal';
 
 interface ChatTabProps {
@@ -44,22 +52,50 @@ interface ChatTabProps {
   onClearInitialDmPeer?: () => void;
 }
 
-interface RoomDef {
-  id: string;
-  name: string;
-  subtitle: string;
-}
-
-const FEATURED_ROOMS: RoomDef[] = [
-  { id: 'general', name: 'General RCFian Room', subtitle: 'Nationwide member dialogue' },
-  { id: 'lagos', name: 'Lagos Room', subtitle: 'Lagos State local updates' },
-  { id: 'fct-abuja', name: 'Abuja (FCT) Room', subtitle: 'Federal Capital Territory' },
-  { id: 'rivers', name: 'Rivers Room', subtitle: 'Rivers State community updates' },
-  { id: 'kano', name: 'Kano Room', subtitle: 'Kano State community updates' },
+const BUILTIN_CONSTITUENCY_ROOMS: ChatRoom[] = [
+  {
+    id: 'general',
+    name: 'General RCFian Room',
+    subtitle: 'Privileged for all members · Oshodi-Isolo II',
+    accessScope: 'all',
+    isBuiltIn: true,
+  },
+  {
+    id: 'isolo-lcda',
+    name: 'Isolo Room',
+    subtitle: 'Privileged for Isolo LCDA only',
+    accessScope: 'isolo',
+    isBuiltIn: true,
+  },
+  {
+    id: 'ejigbo-lcda',
+    name: 'Ejigbo Room',
+    subtitle: 'Privileged for Ejigbo LCDA only',
+    accessScope: 'ejigbo',
+    isBuiltIn: true,
+  },
+  {
+    id: 'admin-room',
+    name: 'Admin Room',
+    subtitle: 'Privileged to Admins Only',
+    accessScope: 'admin',
+    isBuiltIn: true,
+  },
+  {
+    id: 'play-gang',
+    name: 'Isolo Wonu Ejigbo Play Gang',
+    subtitle: 'For all non-political discussions',
+    accessScope: 'all',
+    isBuiltIn: true,
+  },
 ];
 
-const FEATURED_STATE_NAMES = new Set(['Lagos', 'FCT (Abuja)', 'Rivers', 'Kano']);
-const REMAINING_STATES = NIGERIAN_STATES.filter((st) => !FEATURED_STATE_NAMES.has(st));
+const SCOPE_LABELS: Record<RoomAccessScope, string> = {
+  all: 'All Members',
+  isolo: 'Isolo LCDA Only',
+  ejigbo: 'Ejigbo LCDA Only',
+  admin: 'Admins Only',
+};
 
 const REPORT_REASONS = [
   'Harassment or hate speech',
@@ -90,11 +126,8 @@ export function ChatTab({
   onClearInitialDmPeer,
 }: ChatTabProps) {
   const [mode, setMode] = useState<'rooms' | 'dms'>('rooms');
-  const [activeRoom, setActiveRoom] = useState<RoomDef>(FEATURED_ROOMS[0]);
-
-  // Searchable dropdown for remaining 33 Nigerian states
-  const [stateDropdownOpen, setStateDropdownOpen] = useState(false);
-  const [stateSearch, setStateSearch] = useState('');
+  const [customRooms, setCustomRooms] = useState<ChatRoom[]>([]);
+  const [activeRoomId, setActiveRoomId] = useState<string>('general');
 
   // Room messages
   const [roomMessages, setRoomMessages] = useState<ChatMessage[]>([]);
@@ -114,6 +147,15 @@ export function ChatTab({
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState('');
 
+  // Admin Create Room modal
+  const [createRoomOpen, setCreateRoomOpen] = useState(false);
+  const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomSubtitle, setNewRoomSubtitle] = useState('');
+  const [newRoomScope, setNewRoomScope] = useState<RoomAccessScope>('all');
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  const [roomFormError, setRoomFormError] = useState('');
+  const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(null);
+
   // Report modal
   const [reportTarget, setReportTarget] = useState<{
     collection: 'chat_messages' | 'direct_messages';
@@ -127,8 +169,79 @@ export function ChatTab({
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  // Real-time Firestore listener for chat_messages
+  const lgaLower = (profile?.lga || '').toLowerCase();
+
+  function canAccessRoom(room: ChatRoom): boolean {
+    if (isAdmin) return true;
+    if (room.accessScope === 'all') return true;
+    if (room.accessScope === 'admin') return false;
+    if (room.accessScope === 'isolo') return isVerified && lgaLower.includes('isolo');
+    if (room.accessScope === 'ejigbo') return isVerified && lgaLower.includes('ejigbo');
+    return false;
+  }
+
+  function canPostInRoom(room: ChatRoom): boolean {
+    if (room.accessScope === 'admin') return isAdmin;
+    if (isAdmin) return true;
+    if (!isVerified) return false;
+    if (room.accessScope === 'isolo') return lgaLower.includes('isolo');
+    if (room.accessScope === 'ejigbo') return lgaLower.includes('ejigbo');
+    return true;
+  }
+
+  // Real-time Firestore listener for admin-created custom constituency rooms
   useEffect(() => {
+    const allowedScopes: RoomAccessScope[] = isAdmin
+      ? ['all', 'isolo', 'ejigbo', 'admin']
+      : ['all', 'isolo', 'ejigbo'];
+    const q = query(
+      collection(db, 'chat_rooms'),
+      where('accessScope', 'in', allowedScopes),
+      limit(50)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const rows: ChatRoom[] = snap.docs.map((d) => {
+          const data = d.data();
+          return {
+            id: String(data.id || d.id),
+            name: String(data.name || 'Constituency Room'),
+            subtitle: String(data.subtitle || 'Oshodi-Isolo Constituency II'),
+            accessScope: (data.accessScope || 'all') as RoomAccessScope,
+            createdBy: data.createdBy ? String(data.createdBy) : undefined,
+            createdAt: data.createdAt,
+            isBuiltIn: false,
+          };
+        });
+        setCustomRooms(rows);
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.LIST, 'chat_rooms');
+      }
+    );
+    return unsub;
+  }, [isAdmin]);
+
+  const visibleRooms = useMemo(() => {
+    const combined = [...BUILTIN_CONSTITUENCY_ROOMS, ...customRooms];
+    return isAdmin ? combined : combined.filter((r) => r.accessScope !== 'admin');
+  }, [customRooms, isAdmin]);
+
+  const activeRoom = useMemo(() => {
+    return visibleRooms.find((r) => r.id === activeRoomId) || visibleRooms[0];
+  }, [visibleRooms, activeRoomId]);
+
+  const activeRoomAccessible = canAccessRoom(activeRoom);
+  const activeRoomCanPost = canPostInRoom(activeRoom);
+
+  // Real-time Firestore listener for chat_messages (only when user has privilege to read)
+  useEffect(() => {
+    if (!activeRoomAccessible) {
+      setRoomMessages([]);
+      setLoadingRoom(false);
+      return;
+    }
     setLoadingRoom(true);
     const q = query(
       collection(db, 'chat_messages'),
@@ -146,7 +259,7 @@ export function ChatTab({
             roomName: String(data.roomName || activeRoom.name),
             senderId: String(data.senderId || ''),
             senderName: String(data.senderName || 'Member'),
-            senderState: String(data.senderState || 'Nigeria'),
+            senderState: String(data.senderState || 'Oshodi-Isolo II'),
             text: String(data.text || ''),
             createdAt: data.createdAt,
             isSeed: false,
@@ -162,7 +275,7 @@ export function ChatTab({
       }
     );
     return unsub;
-  }, [activeRoom.id, activeRoom.name]);
+  }, [activeRoom.id, activeRoom.name, activeRoomAccessible]);
 
   // Real-time Firestore listener for direct_messages (strictly scoped to current user)
   useEffect(() => {
@@ -187,7 +300,7 @@ export function ChatTab({
             participants: Array.isArray(data.participants) ? data.participants.map(String) : [],
             senderId: String(data.senderId || ''),
             senderName: String(data.senderName || 'Member'),
-            senderState: String(data.senderState || 'Nigeria'),
+            senderState: String(data.senderState || 'Oshodi-Isolo II'),
             recipientId: String(data.recipientId || ''),
             recipientName: String(data.recipientName || 'Member'),
             text: String(data.text || ''),
@@ -212,10 +325,7 @@ export function ChatTab({
       setSyncedContacts([]);
       return;
     }
-    const q = query(
-      collection(db, 'users', currentUid, 'syncedContacts'),
-      limit(60)
-    );
+    const q = query(collection(db, 'users', currentUid, 'syncedContacts'), limit(60));
     const unsub = onSnapshot(
       q,
       (snap) => {
@@ -224,7 +334,7 @@ export function ChatTab({
           return {
             peerUid: String(data.peerUid || d.id),
             displayName: String(data.displayName || 'Member'),
-            state: String(data.state || 'Nigeria'),
+            state: String(data.state || 'Lagos'),
             verificationStatus: (data.verificationStatus || 'unverified') as VerificationStatus,
             syncedAt: data.syncedAt,
           };
@@ -238,7 +348,6 @@ export function ChatTab({
     return unsub;
   }, [currentUid]);
 
-  // Jump directly into a DM when opened from Profile → Contact Sync
   useEffect(() => {
     if (initialDmPeer) {
       setActivePeer(initialDmPeer);
@@ -247,17 +356,12 @@ export function ChatTab({
     }
   }, [initialDmPeer, onClearInitialDmPeer]);
 
-  const filteredRemainingStates = useMemo(() => {
-    const q = stateSearch.trim().toLowerCase();
-    return REMAINING_STATES.filter((st) => st.toLowerCase().includes(q));
-  }, [stateSearch]);
-
   const displayedRoomMessages = useMemo(() => {
+    if (!activeRoomAccessible) return [];
     if (roomMessages.length > 0) return roomMessages;
     return INITIAL_SEED_CHAT_MESSAGES[activeRoom.id] || [];
-  }, [roomMessages, activeRoom.id]);
+  }, [roomMessages, activeRoom.id, activeRoomAccessible]);
 
-  // Group direct messages into threads
   const dmThreads = useMemo(() => {
     if (!currentUid) return [];
     const map = new Map<string, { peer: DmPeer; lastMessage: DirectMessage }>();
@@ -281,7 +385,8 @@ export function ChatTab({
     );
   }, [dmMessages, currentUid]);
 
-  const activeThreadId = currentUid && activePeer ? buildDmThreadId(currentUid, activePeer.uid) : null;
+  const activeThreadId =
+    currentUid && activePeer ? buildDmThreadId(currentUid, activePeer.uid) : null;
   const activeDmThreadMessages = useMemo(
     () => (activeThreadId ? dmMessages.filter((m) => m.threadId === activeThreadId) : []),
     [dmMessages, activeThreadId]
@@ -291,14 +396,76 @@ export function ChatTab({
     bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [displayedRoomMessages.length, activeDmThreadMessages.length, activeRoom.id, activeThreadId, mode]);
 
+  async function handleCreateRoom(e: React.FormEvent) {
+    e.preventDefault();
+    if (!isAdmin || !currentUid) return;
+    const name = newRoomName.trim();
+    const subtitle = newRoomSubtitle.trim();
+    if (name.length < 2) {
+      setRoomFormError('Enter a room name (at least 2 characters).');
+      return;
+    }
+    if (subtitle.length < 2) {
+      setRoomFormError('Enter a short room description.');
+      return;
+    }
+    setRoomFormError('');
+    setCreatingRoom(true);
+    try {
+      const baseSlug = roomSlugFromState(name).slice(0, 44) || 'room';
+      const roomId = `${baseSlug}-${Date.now().toString(36).slice(-4)}`;
+      await setDoc(doc(db, 'chat_rooms', roomId), {
+        id: roomId,
+        name: name.slice(0, 80),
+        subtitle: subtitle.slice(0, 160),
+        accessScope: newRoomScope,
+        createdBy: currentUid,
+        createdAt: serverTimestamp(),
+      });
+      setNewRoomName('');
+      setNewRoomSubtitle('');
+      setNewRoomScope('all');
+      setCreateRoomOpen(false);
+      setActiveRoomId(roomId);
+      setMode('rooms');
+      setReportToast(`Created room "${name}"`);
+      window.setTimeout(() => setReportToast(''), 2800);
+    } catch (err) {
+      setRoomFormError('Could not create room. Ensure your admin email is verified.');
+      handleFirestoreError(err, OperationType.CREATE, 'chat_rooms');
+    } finally {
+      setCreatingRoom(false);
+    }
+  }
+
+  async function handleDeleteCustomRoom(roomId: string) {
+    if (!isAdmin) return;
+    try {
+      await deleteDoc(doc(db, 'chat_rooms', roomId));
+      setConfirmDeleteRoomId(null);
+      if (activeRoomId === roomId) {
+        setActiveRoomId('general');
+      }
+      setReportToast('Custom room removed');
+      window.setTimeout(() => setReportToast(''), 2400);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `chat_rooms/${roomId}`);
+    }
+  }
+
   async function handleSendRoomMessage(e: React.FormEvent) {
     e.preventDefault();
-    if (!isVerified || !profile) {
-      onRequireVerify('send chat messages');
+    if (!activeRoomCanPost) {
+      if (!isVerified && !isAdmin) onRequireVerify('send messages in chat');
       return;
     }
     const text = draft.trim();
     if (!text) return;
+    const senderId = currentUid || profile?.uid;
+    if (!senderId) {
+      onRequireVerify('send messages in chat');
+      return;
+    }
 
     setSendError('');
     setSending(true);
@@ -307,16 +474,16 @@ export function ChatTab({
       await setDoc(msgRef, {
         id: msgRef.id,
         roomId: activeRoom.id,
-        roomName: activeRoom.name,
-        senderId: profile.uid,
-        senderName: profile.fullName,
-        senderState: profile.state,
-        text,
+        roomName: activeRoom.name.slice(0, 80),
+        senderId,
+        senderName: (profile?.fullName || (isAdmin ? 'Admin' : 'Member')).slice(0, 120),
+        senderState: (profile?.lga || profile?.state || 'Oshodi-Isolo II').slice(0, 40),
+        text: text.slice(0, 1000),
         createdAt: serverTimestamp(),
       });
       setDraft('');
     } catch (err) {
-      setSendError('Could not send message. Confirm your Verified Voter status.');
+      setSendError('Could not send message. Verify your access privilege for this room.');
       handleFirestoreError(err, OperationType.CREATE, 'chat_messages');
     } finally {
       setSending(false);
@@ -325,56 +492,59 @@ export function ChatTab({
 
   async function handleSendDm(e: React.FormEvent) {
     e.preventDefault();
-    if (!isVerified || !profile || !activePeer || !currentUid) {
+    if (!isVerified || !profile || !currentUid) {
       onRequireVerify('send direct messages');
       return;
     }
+    if (!activePeer) return;
     const text = draft.trim();
     if (!text) return;
 
     setSendError('');
     setSending(true);
     try {
+      const threadId = buildDmThreadId(currentUid, activePeer.uid);
       const participants = [currentUid, activePeer.uid].sort();
-      const threadId = participants.join('_');
       const msgRef = doc(collection(db, 'direct_messages'));
       await setDoc(msgRef, {
         id: msgRef.id,
         threadId,
         participants,
-        senderId: profile.uid,
-        senderName: profile.fullName,
-        senderState: profile.state,
+        senderId: currentUid,
+        senderName: profile.fullName.slice(0, 120),
+        senderState: (profile.lga || profile.state).slice(0, 40),
         recipientId: activePeer.uid,
-        recipientName: activePeer.displayName,
-        text,
+        recipientName: activePeer.displayName.slice(0, 120),
+        text: text.slice(0, 1000),
         createdAt: serverTimestamp(),
       });
       setDraft('');
     } catch (err) {
-      setSendError('Could not send direct message. Confirm your Verified Voter status.');
+      setSendError('Could not send direct message.');
       handleFirestoreError(err, OperationType.CREATE, 'direct_messages');
     } finally {
       setSending(false);
     }
   }
 
-  async function handleInstantDelete(
-    col: 'chat_messages' | 'direct_messages',
+  async function handleDeleteMessage(
+    collectionName: 'chat_messages' | 'direct_messages',
     messageId: string
   ) {
     if (!isAdmin) return;
     try {
-      await deleteDoc(doc(db, col, messageId));
+      await deleteDoc(doc(db, collectionName, messageId));
+      setReportToast('Message deleted');
+      window.setTimeout(() => setReportToast(''), 2200);
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `${col}/${messageId}`);
+      handleFirestoreError(err, OperationType.DELETE, `${collectionName}/${messageId}`);
     }
   }
 
   async function handleSubmitReport() {
     if (!reportTarget || !currentUid) {
-      setReportTarget(null);
-      onRequireVerify('report a message (sign in first)');
+      setReportToast('Sign in to report a message');
+      window.setTimeout(() => setReportToast(''), 2400);
       return;
     }
     setSubmittingReport(true);
@@ -391,7 +561,7 @@ export function ChatTab({
         createdAt: serverTimestamp(),
       });
       setReportTarget(null);
-      setReportToast('Report submitted for admin review.');
+      setReportToast('Report submitted for admin review');
       window.setTimeout(() => setReportToast(''), 2800);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, 'message_reports');
@@ -400,18 +570,12 @@ export function ChatTab({
     }
   }
 
-  function handleSelectStateRoom(stateName: string) {
-    setActiveRoom({
-      id: roomSlugFromState(stateName),
-      name: `${stateName} Room`,
-      subtitle: `${stateName} local state room`,
-    });
-    setMode('rooms');
-    setStateDropdownOpen(false);
-    setStateSearch('');
+  function getRoomIcon(room: ChatRoom) {
+    if (room.id === 'play-gang') return Smile;
+    if (room.accessScope === 'admin') return ShieldCheck;
+    if (!canAccessRoom(room)) return Lock;
+    return Hash;
   }
-
-  const isCustomStateRoom = !FEATURED_ROOMS.some((r) => r.id === activeRoom.id);
 
   return (
     <div className="space-y-4">
@@ -423,15 +587,15 @@ export function ChatTab({
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-stretch">
-        {/* Sidebar: Rooms / DMs / Contacts */}
+        {/* Sidebar: Constituency Rooms / DMs / Contacts */}
         <aside className="lg:col-span-4 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h1 className="font-display text-2xl font-bold tracking-tight text-[#111d17]">
-                Community Chat
+                Constituency Chat
               </h1>
               <p className="text-xs text-[#52635a] mt-0.5">
-                Real-time state rooms & private 1-on-1 DMs.
+                Oshodi-Isolo Constituency II rooms & 1-on-1 DMs.
               </p>
             </div>
             <button
@@ -441,7 +605,7 @@ export function ChatTab({
             >
               <Users className="w-3.5 h-3.5" />
               <span>
-                {syncedContacts.length > 0 ? `Sync Contacts (${syncedContacts.length})` : 'Sync Contacts'}
+                {syncedContacts.length > 0 ? `Sync (${syncedContacts.length})` : 'Sync Contacts'}
               </span>
             </button>
           </div>
@@ -454,7 +618,7 @@ export function ChatTab({
                 mode === 'rooms' ? 'bg-white text-[#111d17] shadow-xs' : 'text-[#52635a]'
               }`}
             >
-              State Rooms
+              Constituency Rooms
             </button>
             <button
               type="button"
@@ -469,93 +633,90 @@ export function ChatTab({
 
           {mode === 'rooms' ? (
             <div className="space-y-3">
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRoomFormError('');
+                    setCreateRoomOpen(true);
+                  }}
+                  className="w-full min-h-[44px] px-4 rounded-xl bg-[#111d17] text-white text-xs font-semibold hover:bg-[#1e3127] inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>Create Room</span>
+                </button>
+              )}
+
               <div className="flex lg:flex-col gap-2 overflow-x-auto pb-1 -mx-4 px-4 sm:mx-0 sm:px-0">
-                {FEATURED_ROOMS.map((room) => {
+                {visibleRooms.map((room) => {
                   const active = activeRoom.id === room.id;
+                  const locked = !canAccessRoom(room);
+                  const RoomIcon = getRoomIcon(room);
                   return (
-                    <button
+                    <div
                       key={room.id}
-                      type="button"
-                      onClick={() => setActiveRoom(room)}
-                      className={`text-left min-h-[48px] px-4 py-2.5 rounded-2xl border transition-colors shrink-0 lg:w-full ${
+                      className={`flex items-center gap-1 rounded-2xl border transition-colors shrink-0 lg:w-full ${
                         active
                           ? 'bg-[#008751] border-[#008751] text-white'
                           : 'bg-white border-[#dfe6e2] text-[#111d17] hover:border-[#b9c7c0]'
                       }`}
                     >
-                      <div className="flex items-center gap-2 text-sm font-semibold whitespace-nowrap">
-                        <Hash className="w-4 h-4 shrink-0 opacity-80" />
-                        <span>{room.name}</span>
-                      </div>
-                      <p
-                        className={`hidden lg:block text-xs mt-0.5 ${
-                          active ? 'text-white/85' : 'text-[#52635a]'
-                        }`}
+                      <button
+                        type="button"
+                        onClick={() => setActiveRoomId(room.id)}
+                        className="flex-1 text-left min-h-[48px] px-4 py-2.5 min-w-0"
                       >
-                        {room.subtitle}
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
+                        <div className="flex items-center gap-2 text-sm font-semibold whitespace-nowrap">
+                          <RoomIcon className="w-4 h-4 shrink-0 opacity-85" />
+                          <span className="truncate">{room.name}</span>
+                          {locked && (
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
+                                active
+                                  ? 'bg-white/20 text-white'
+                                  : 'bg-amber-50 text-amber-800 border border-amber-200'
+                              }`}
+                            >
+                              Restricted
+                            </span>
+                          )}
+                        </div>
+                        <p
+                          className={`hidden lg:block text-xs mt-0.5 truncate ${
+                            active ? 'text-white/85' : 'text-[#52635a]'
+                          }`}
+                        >
+                          {room.subtitle}
+                        </p>
+                      </button>
 
-              {/* Searchable Dropdown for Remaining Nigerian States */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setStateDropdownOpen((o) => !o)}
-                  className={`w-full min-h-[44px] px-4 rounded-xl border text-left text-xs font-semibold flex items-center justify-between gap-2 transition-colors ${
-                    isCustomStateRoom
-                      ? 'bg-[#e7f4ee] border-[#008751] text-[#006b40]'
-                      : 'bg-white border-[#dfe6e2] text-[#111d17] hover:border-[#b9c7c0]'
-                  }`}
-                >
-                  <span className="truncate">
-                    {isCustomStateRoom
-                      ? `Selected: ${activeRoom.name}`
-                      : 'All Other Nigerian States (33)'}
-                  </span>
-                  <ChevronDown
-                    className={`w-4 h-4 shrink-0 transition-transform ${
-                      stateDropdownOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {stateDropdownOpen && (
-                  <div className="absolute left-0 right-0 mt-2 z-20 bg-white border border-[#dfe6e2] rounded-2xl shadow-xl overflow-hidden">
-                    <div className="p-2.5 border-b border-[#eef2f0] relative">
-                      <Search className="w-3.5 h-3.5 text-[#52635a] absolute left-5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="search"
-                        value={stateSearch}
-                        onChange={(e) => setStateSearch(e.target.value)}
-                        placeholder="Search Nigerian state..."
-                        className="w-full min-h-[38px] pl-8 pr-3 rounded-lg bg-[#f6f8f7] border border-[#dfe6e2] text-xs focus:border-[#008751] focus:outline-none"
-                        autoFocus
-                      />
-                    </div>
-                    <div className="max-h-56 overflow-y-auto py-1">
-                      {filteredRemainingStates.length === 0 ? (
-                        <p className="px-4 py-3 text-xs text-[#52635a]">No matching state</p>
-                      ) : (
-                        filteredRemainingStates.map((st) => (
+                      {isAdmin && !room.isBuiltIn && (
+                        confirmDeleteRoomId === room.id ? (
                           <button
-                            key={st}
                             type="button"
-                            onClick={() => handleSelectStateRoom(st)}
-                            className="w-full text-left px-4 py-2.5 text-xs font-medium text-[#111d17] hover:bg-[#e7f4ee] hover:text-[#006b40] transition-colors flex items-center justify-between"
+                            onClick={() => handleDeleteCustomRoom(room.id)}
+                            className="mr-2 px-2.5 py-1.5 rounded-lg bg-red-600 text-white text-[10px] font-bold shrink-0"
                           >
-                            <span>{st} Room</span>
-                            {activeRoom.id === roomSlugFromState(st) && (
-                              <Check className="w-3.5 h-3.5 text-[#008751]" />
-                            )}
+                            Confirm
                           </button>
-                        ))
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteRoomId(room.id)}
+                            aria-label={`Delete ${room.name}`}
+                            className={`mr-1.5 min-w-[34px] min-h-[34px] rounded-xl flex items-center justify-center shrink-0 ${
+                              active
+                                ? 'text-white/85 hover:bg-white/15'
+                                : 'text-red-600 hover:bg-red-50'
+                            }`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )
                       )}
                     </div>
-                  </div>
-                )}
+                  );
+                })}
               </div>
             </div>
           ) : (
@@ -564,7 +725,7 @@ export function ChatTab({
                 <div className="bg-white border border-[#dfe6e2] rounded-2xl p-5 text-center space-y-2">
                   <p className="text-sm font-semibold text-[#111d17]">Sign in for Direct Messages</p>
                   <p className="text-xs text-[#52635a]">
-                    Match contacts in memory and message verified members 1-on-1.
+                    Sync contacts in memory and message verified members 1-on-1.
                   </p>
                 </div>
               ) : dmThreads.length === 0 && syncedContacts.length === 0 && !activePeer ? (
@@ -626,13 +787,21 @@ export function ChatTab({
                       </button>
                     );
                   })}
-                  {syncedContacts.some((c) => !dmThreads.some((t) => t.peer.uid === c.peerUid) && activePeer?.uid !== c.peerUid) && (
+                  {syncedContacts.some(
+                    (c) =>
+                      !dmThreads.some((t) => t.peer.uid === c.peerUid) &&
+                      activePeer?.uid !== c.peerUid
+                  ) && (
                     <div className="pt-2 space-y-2">
                       <p className="text-[11px] font-semibold text-[#52635a] px-1">
                         Synced Contacts
                       </p>
                       {syncedContacts
-                        .filter((c) => !dmThreads.some((t) => t.peer.uid === c.peerUid) && activePeer?.uid !== c.peerUid)
+                        .filter(
+                          (c) =>
+                            !dmThreads.some((t) => t.peer.uid === c.peerUid) &&
+                            activePeer?.uid !== c.peerUid
+                        )
                         .map((contact) => (
                           <button
                             key={contact.peerUid}
@@ -676,10 +845,15 @@ export function ChatTab({
           <div className="px-5 py-4 border-b border-[#dfe6e2] flex items-center justify-between gap-3">
             {mode === 'rooms' ? (
               <div className="min-w-0">
-                <h2 className="font-display text-base font-bold text-[#111d17] truncate">
-                  {activeRoom.name}
-                </h2>
-                <p className="text-xs text-[#52635a] truncate">{activeRoom.subtitle}</p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="font-display text-base font-bold text-[#111d17] truncate">
+                    {activeRoom.name}
+                  </h2>
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-[#e7f4ee] text-[#006b40] border border-[#b7dfcb]">
+                    {SCOPE_LABELS[activeRoom.accessScope]}
+                  </span>
+                </div>
+                <p className="text-xs text-[#52635a] truncate mt-0.5">{activeRoom.subtitle}</p>
               </div>
             ) : (
               <div className="min-w-0 flex items-center gap-3">
@@ -709,7 +883,36 @@ export function ChatTab({
           {/* Message Feed */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4 bg-[#f7faf8]">
             {mode === 'rooms' ? (
-              loadingRoom ? (
+              !activeRoomAccessible ? (
+                <div className="h-full min-h-[260px] flex flex-col items-center justify-center text-center px-6 space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-center">
+                    <Lock className="w-6 h-6" />
+                  </div>
+                  <h3 className="font-display text-base font-bold text-[#111d17]">
+                    {activeRoom.accessScope === 'admin'
+                      ? 'Admins Only'
+                      : activeRoom.accessScope === 'isolo'
+                      ? 'Isolo LCDA Members Only'
+                      : 'Ejigbo LCDA Members Only'}
+                  </h3>
+                  <p className="text-xs text-[#52635a] max-w-sm leading-relaxed">
+                    {activeRoom.accessScope === 'admin'
+                      ? 'This private room is reserved strictly for verified administrators.'
+                      : activeRoom.accessScope === 'isolo'
+                      ? 'Only verified members registered under Isolo LCDA (or administrators) can view and post in this room.'
+                      : 'Only verified members registered under Ejigbo LCDA (or administrators) can view and post in this room.'}
+                  </p>
+                  {!isVerified && activeRoom.accessScope !== 'admin' && (
+                    <button
+                      type="button"
+                      onClick={() => onRequireVerify('access LCDA constituency rooms')}
+                      className="min-h-[40px] px-4 rounded-xl bg-[#008751] text-white text-xs font-semibold hover:bg-[#006b40]"
+                    >
+                      Verify Voter Status
+                    </button>
+                  )}
+                </div>
+              ) : loadingRoom ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#52635a]">
                   <Loader2 className="w-4 h-4 animate-spin text-[#008751]" />
                   <span>Loading messages...</span>
@@ -720,7 +923,9 @@ export function ChatTab({
                     Start the conversation in {activeRoom.name}
                   </p>
                   <p className="text-xs text-[#52635a]">
-                    Verified Voters can share factual updates with members across this state.
+                    {activeRoom.id === 'play-gang'
+                      ? 'Share non-political gist, sports, music, and friendly updates.'
+                      : 'Verified constituency members can share updates here.'}
                   </p>
                 </div>
               ) : (
@@ -743,10 +948,9 @@ export function ChatTab({
                         <span aria-hidden="true">·</span>
                         <span>{formatRelativeTime(msg.createdAt)}</span>
                       </div>
-
                       <div className={`flex items-end gap-1.5 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
                         <div
-                          className={`max-w-[85%] sm:max-w-[440px] px-4 py-2.5 rounded-2xl text-sm leading-relaxed shadow-2xs ${
+                          className={`max-w-[82%] sm:max-w-[70%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words shadow-2xs ${
                             isMine
                               ? 'bg-[#008751] text-white rounded-br-md'
                               : 'bg-white border border-[#dfe6e2] text-[#111d17] rounded-bl-md'
@@ -760,17 +964,16 @@ export function ChatTab({
                             {!isMine && (
                               <button
                                 type="button"
-                                aria-label="Report message"
-                                onClick={() => {
-                                  setReportReason(REPORT_REASONS[0]);
+                                onClick={() =>
                                   setReportTarget({
                                     collection: 'chat_messages',
                                     id: msg.id,
                                     roomOrThreadId: msg.roomId,
                                     preview: msg.text,
-                                  });
-                                }}
-                                className="w-7 h-7 rounded-lg text-[#52635a] hover:bg-amber-50 hover:text-amber-800 flex items-center justify-center"
+                                  })
+                                }
+                                aria-label="Report message"
+                                className="min-w-[30px] min-h-[30px] rounded-lg text-[#52635a] hover:bg-slate-200 flex items-center justify-center"
                               >
                                 <Flag className="w-3.5 h-3.5" />
                               </button>
@@ -778,9 +981,9 @@ export function ChatTab({
                             {isAdmin && (
                               <button
                                 type="button"
-                                aria-label="Delete message immediately"
-                                onClick={() => handleInstantDelete('chat_messages', msg.id)}
-                                className="w-7 h-7 rounded-lg text-red-700 hover:bg-red-50 flex items-center justify-center"
+                                onClick={() => handleDeleteMessage('chat_messages', msg.id)}
+                                aria-label="Delete message"
+                                className="min-w-[30px] min-h-[30px] rounded-lg text-red-600 hover:bg-red-50 flex items-center justify-center"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
                               </button>
@@ -792,31 +995,33 @@ export function ChatTab({
                   );
                 })
               )
+            ) : !activePeer ? (
+              <div className="py-16 text-center space-y-2">
+                <Users className="w-7 h-7 text-[#008751] mx-auto opacity-75" />
+                <p className="text-sm font-semibold text-[#111d17]">
+                  Choose a thread or sync your contacts
+                </p>
+                <p className="text-xs text-[#52635a]">
+                  Matches are checked in memory using normalized +234 hashes.
+                </p>
+              </div>
             ) : loadingDms ? (
               <div className="py-12 flex items-center justify-center gap-2 text-sm text-[#52635a]">
                 <Loader2 className="w-4 h-4 animate-spin text-[#008751]" />
                 <span>Loading direct messages...</span>
               </div>
-            ) : !activePeer ? (
-              <div className="py-14 text-center space-y-3">
-                <p className="text-sm font-semibold text-[#111d17]">
-                  Choose a thread or match friends in your contacts
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setContactsOpen(true)}
-                  className="min-h-[42px] px-4 rounded-xl bg-[#008751] text-white text-xs font-semibold hover:bg-[#006b40]"
-                >
-                  Find Members in Contacts
-                </button>
-              </div>
             ) : activeDmThreadMessages.length === 0 ? (
-              <div className="py-14 text-center text-xs text-[#52635a]">
-                Send your first private message to {activePeer.displayName}.
+              <div className="py-14 text-center space-y-1">
+                <p className="text-sm font-semibold text-[#111d17]">
+                  Say hello to {activePeer.displayName}
+                </p>
+                <p className="text-xs text-[#52635a]">
+                  Messages here are private to the two of you.
+                </p>
               </div>
             ) : (
               activeDmThreadMessages.map((msg) => {
-                const isMine = msg.senderId === currentUid;
+                const isMine = Boolean(currentUid && msg.senderId === currentUid);
                 return (
                   <div
                     key={msg.id}
@@ -831,7 +1036,7 @@ export function ChatTab({
                     </div>
                     <div className={`flex items-end gap-1.5 ${isMine ? 'flex-row-reverse' : 'flex-row'}`}>
                       <div
-                        className={`max-w-[85%] sm:max-w-[440px] px-4 py-2.5 rounded-2xl text-sm leading-relaxed ${
+                        className={`max-w-[82%] sm:max-w-[70%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed break-words shadow-2xs ${
                           isMine
                             ? 'bg-[#008751] text-white rounded-br-md'
                             : 'bg-white border border-[#dfe6e2] text-[#111d17] rounded-bl-md'
@@ -843,17 +1048,16 @@ export function ChatTab({
                         {!isMine && (
                           <button
                             type="button"
-                            aria-label="Report direct message"
-                            onClick={() => {
-                              setReportReason(REPORT_REASONS[0]);
+                            onClick={() =>
                               setReportTarget({
                                 collection: 'direct_messages',
                                 id: msg.id,
                                 roomOrThreadId: msg.threadId,
                                 preview: msg.text,
-                              });
-                            }}
-                            className="w-7 h-7 rounded-lg text-[#52635a] hover:bg-amber-50 hover:text-amber-800 flex items-center justify-center"
+                              })
+                            }
+                            aria-label="Report direct message"
+                            className="min-w-[30px] min-h-[30px] rounded-lg text-[#52635a] hover:bg-slate-200 flex items-center justify-center"
                           >
                             <Flag className="w-3.5 h-3.5" />
                           </button>
@@ -861,9 +1065,9 @@ export function ChatTab({
                         {isAdmin && (
                           <button
                             type="button"
-                            aria-label="Delete message immediately"
-                            onClick={() => handleInstantDelete('direct_messages', msg.id)}
-                            className="w-7 h-7 rounded-lg text-red-700 hover:bg-red-50 flex items-center justify-center"
+                            onClick={() => handleDeleteMessage('direct_messages', msg.id)}
+                            aria-label="Delete direct message"
+                            className="min-w-[30px] min-h-[30px] rounded-lg text-red-600 hover:bg-red-50 flex items-center justify-center"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -877,15 +1081,25 @@ export function ChatTab({
             <div ref={bottomRef} />
           </div>
 
-          {/* Composer (strictly gated to verified voters) */}
-          <div className="p-4 border-t border-[#dfe6e2] bg-white">
-            {sendError && (
-              <div className="flex items-center gap-2 text-xs text-red-700 mb-2">
-                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>{sendError}</span>
+          {sendError && (
+            <div className="px-4 py-2 bg-red-50 border-t border-red-200 text-red-700 text-xs flex items-center gap-2">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>{sendError}</span>
+            </div>
+          )}
+
+          {/* Composer */}
+          <div className="p-3 sm:p-4 bg-white border-t border-[#dfe6e2]">
+            {mode === 'rooms' && !activeRoomAccessible ? (
+              <div className="w-full min-h-[46px] rounded-xl border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-900 flex items-center justify-center gap-2">
+                <Lock className="w-4 h-4" />
+                <span>Restricted to {SCOPE_LABELS[activeRoom.accessScope]}</span>
               </div>
-            )}
-            {isVerified && (mode === 'rooms' || activePeer) ? (
+            ) : mode === 'dms' && !activePeer ? (
+              <p className="text-center text-xs text-[#52635a] py-2">
+                Select a member from Direct Messages or Sync Contacts to start messaging.
+              </p>
+            ) : (mode === 'rooms' ? activeRoomCanPost : isVerified) ? (
               <form
                 onSubmit={mode === 'rooms' ? handleSendRoomMessage : handleSendDm}
                 className="flex items-center gap-2.5"
@@ -900,13 +1114,13 @@ export function ChatTab({
                       ? `Message ${activeRoom.name}...`
                       : `Message ${activePeer?.displayName}...`
                   }
-                  className="flex-1 min-h-[46px] px-4 rounded-xl border border-[#dfe6e2] text-sm focus:border-[#008751] focus:outline-none"
+                  className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#f6f8f7] border border-[#dfe6e2] text-sm focus:bg-white focus:border-[#008751] focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={sending || !draft.trim()}
                   aria-label="Send message"
-                  className="min-w-[46px] min-h-[46px] rounded-xl bg-[#008751] text-white flex items-center justify-center hover:bg-[#006b40] disabled:opacity-50 transition-colors"
+                  className="min-w-[46px] min-h-[46px] rounded-xl bg-[#008751] text-white hover:bg-[#006b40] disabled:opacity-50 flex items-center justify-center transition-colors shrink-0"
                 >
                   {sending ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -922,16 +1136,113 @@ export function ChatTab({
                 className="w-full min-h-[46px] rounded-xl border border-[#dfe6e2] bg-[#f6f8f7] text-sm font-medium text-[#52635a] hover:bg-[#eef3f0] flex items-center justify-center gap-2 transition-colors"
               >
                 <Lock className="w-4 h-4 text-[#008751]" />
-                <span>
-                  {!isVerified
-                    ? 'Verified Voters only — tap to verify your account'
-                    : 'Select a contact to start messaging'}
-                </span>
+                <span>Verify your PVC to send messages</span>
               </button>
             )}
           </div>
         </section>
       </div>
+
+      {/* Admin Create Room Modal */}
+      {createRoomOpen && isAdmin && (
+        <div
+          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 backdrop-blur-xs p-0 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setCreateRoomOpen(false)}
+        >
+          <form
+            onSubmit={handleCreateRoom}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-[#dfe6e2] p-6 space-y-4 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-[#111d17]">
+                  Create Constituency Room
+                </h2>
+                <p className="text-xs text-[#52635a] mt-0.5">
+                  Oshodi-Isolo Constituency II
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateRoomOpen(false)}
+                aria-label="Close create room modal"
+                className="min-w-[40px] min-h-[40px] -mt-1 -mr-1 rounded-xl text-[#52635a] hover:bg-slate-100 flex items-center justify-center"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {roomFormError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{roomFormError}</span>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label htmlFor="new-room-name" className="block text-xs font-semibold text-[#111d17]">
+                Room Name
+              </label>
+              <input
+                id="new-room-name"
+                type="text"
+                maxLength={80}
+                value={newRoomName}
+                onChange={(e) => setNewRoomName(e.target.value)}
+                placeholder="e.g. Ilasamaja Ward Room"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#dfe6e2] text-sm focus:border-[#008751] focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="new-room-subtitle" className="block text-xs font-semibold text-[#111d17]">
+                Description
+              </label>
+              <input
+                id="new-room-subtitle"
+                type="text"
+                maxLength={160}
+                value={newRoomSubtitle}
+                onChange={(e) => setNewRoomSubtitle(e.target.value)}
+                placeholder="e.g. Local updates for Ward members"
+                className="w-full min-h-[44px] px-3.5 rounded-xl border border-[#dfe6e2] text-sm focus:border-[#008751] focus:outline-none"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-[#111d17]">Access Privilege</p>
+              <div className="grid grid-cols-2 gap-2">
+                {(['all', 'isolo', 'ejigbo', 'admin'] as RoomAccessScope[]).map((scope) => (
+                  <button
+                    key={scope}
+                    type="button"
+                    onClick={() => setNewRoomScope(scope)}
+                    className={`min-h-[40px] px-3 rounded-xl border text-xs font-semibold transition-colors ${
+                      newRoomScope === scope
+                        ? 'bg-[#008751] border-[#008751] text-white'
+                        : 'bg-white border-[#dfe6e2] text-[#35463e] hover:bg-slate-50'
+                    }`}
+                  >
+                    {SCOPE_LABELS[scope]}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={creatingRoom}
+              className="w-full min-h-[46px] rounded-xl bg-[#008751] text-white text-sm font-semibold hover:bg-[#006b40] disabled:opacity-60 inline-flex items-center justify-center gap-2"
+            >
+              {creatingRoom && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>Create Room</span>
+            </button>
+          </form>
+        </div>
+      )}
 
       {/* Report Message Modal */}
       {reportTarget && (
@@ -947,16 +1258,16 @@ export function ChatTab({
           >
             <div className="flex items-start justify-between gap-3">
               <div>
-                <h3 className="font-display text-lg font-bold text-[#111d17]">Report Message</h3>
+                <h2 className="font-display text-lg font-bold text-[#111d17]">Report Message</h2>
                 <p className="text-xs text-[#52635a] mt-0.5 line-clamp-2">
-                  "{reportTarget.preview}"
+                  &ldquo;{reportTarget.preview}&rdquo;
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setReportTarget(null)}
                 aria-label="Close report modal"
-                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-[#52635a] hover:bg-slate-100"
+                className="min-w-[40px] min-h-[40px] -mt-1 -mr-1 rounded-xl text-[#52635a] hover:bg-slate-100 flex items-center justify-center"
               >
                 <X className="w-5 h-5" />
               </button>

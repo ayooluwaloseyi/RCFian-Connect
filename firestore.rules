@@ -44,6 +44,42 @@ service cloud.firestore {
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified';
     }
 
+    function isIsoloMember() {
+      return isVerifiedVoter() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.lga.lower().matches('.*isolo.*');
+    }
+
+    function isEjigboMember() {
+      return isVerifiedVoter() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.lga.lower().matches('.*ejigbo.*');
+    }
+
+    function canReadRoom(roomId) {
+      return roomId in ['general', 'play-gang'] ||
+        (roomId == 'admin-room' && isAdmin()) ||
+        (roomId == 'isolo-lcda' && (isAdmin() || isIsoloMember())) ||
+        (roomId == 'ejigbo-lcda' && (isAdmin() || isEjigboMember())) ||
+        (exists(/databases/$(database)/documents/chat_rooms/$(roomId)) && (
+          get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'all' ||
+          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'admin' && isAdmin()) ||
+          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'isolo' && (isAdmin() || isIsoloMember())) ||
+          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'ejigbo' && (isAdmin() || isEjigboMember()))
+        ));
+    }
+
+    function canPostInRoom(roomId) {
+      return (roomId in ['general', 'play-gang'] && (isAdmin() || isVerifiedVoter())) ||
+        (roomId == 'admin-room' && isAdmin()) ||
+        (roomId == 'isolo-lcda' && (isAdmin() || isIsoloMember())) ||
+        (roomId == 'ejigbo-lcda' && (isAdmin() || isEjigboMember())) ||
+        (exists(/databases/$(database)/documents/chat_rooms/$(roomId)) && (
+          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'all' && (isAdmin() || isVerifiedVoter())) ||
+          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'admin' && isAdmin()) ||
+          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'isolo' && (isAdmin() || isIsoloMember())) ||
+          (get(/databases/$(database)/documents/chat_rooms/$(roomId)).data.accessScope == 'ejigbo' && (isAdmin() || isEjigboMember()))
+        ));
+    }
+
     function isValidPhone(phone) {
       return phone is string && phone.size() == 14 && phone.matches('^\\+234[0-9]{10}$');
     }
@@ -473,16 +509,43 @@ service cloud.firestore {
       allow delete: if isValidId(channelId) && isValidId(messageId) && (isOwner(existing().senderId) || isAdmin());
     }
 
-    // Real-time national & state chat rooms
+    // Admin-created Oshodi-Isolo Constituency II chat rooms
+    match /chat_rooms/{roomId} {
+      allow get: if isValidId(roomId) && (existing().accessScope != 'admin' || isAdmin());
+      allow list: if existing().accessScope in ['all', 'isolo', 'ejigbo'] || (existing().accessScope == 'admin' && isAdmin());
+      allow create: if isValidId(roomId) &&
+        isAdmin() &&
+        incoming().keys().hasAll(['id', 'name', 'subtitle', 'accessScope', 'createdBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['id', 'name', 'subtitle', 'accessScope', 'createdBy', 'createdAt']) &&
+        incoming().id == roomId &&
+        incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+        incoming().subtitle is string && incoming().subtitle.size() >= 2 && incoming().subtitle.size() <= 160 &&
+        incoming().accessScope in ['all', 'isolo', 'ejigbo', 'admin'] &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(roomId) &&
+        isAdmin() &&
+        incoming().keys().hasAll(['id', 'name', 'subtitle', 'accessScope', 'createdBy', 'createdAt']) &&
+        incoming().keys().hasOnly(['id', 'name', 'subtitle', 'accessScope', 'createdBy', 'createdAt']) &&
+        incoming().id == existing().id &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 80 &&
+        incoming().subtitle is string && incoming().subtitle.size() >= 2 && incoming().subtitle.size() <= 160 &&
+        incoming().accessScope in ['all', 'isolo', 'ejigbo', 'admin'];
+      allow delete: if isValidId(roomId) && isAdmin();
+    }
+
+    // Real-time Oshodi-Isolo Constituency II chat messages
     match /chat_messages/{messageId} {
-      allow get: if isValidId(messageId);
-      allow list: if existing().roomId is string && existing().roomId.size() >= 1;
+      allow get: if isValidId(messageId) && canReadRoom(existing().roomId);
+      allow list: if existing().roomId is string && existing().roomId.size() >= 1 && canReadRoom(existing().roomId);
       allow create: if isValidId(messageId) &&
-        isVerifiedVoter() &&
         incoming().keys().hasAll(['id', 'roomId', 'roomName', 'senderId', 'senderName', 'senderState', 'text', 'createdAt']) &&
         incoming().keys().hasOnly(['id', 'roomId', 'roomName', 'senderId', 'senderName', 'senderState', 'text', 'createdAt']) &&
         incoming().id == messageId &&
         incoming().roomId is string && incoming().roomId.size() >= 2 && incoming().roomId.size() <= 64 &&
+        canPostInRoom(incoming().roomId) &&
         incoming().roomName is string && incoming().roomName.size() >= 2 && incoming().roomName.size() <= 80 &&
         incoming().senderId == request.auth.uid &&
         incoming().senderName is string && incoming().senderName.size() >= 2 && incoming().senderName.size() <= 120 &&
