@@ -1,0 +1,6 @@
+{
+  "name": "RCFian Connect",
+  "description": "Nigerian community engagement platform with verified voter onboarding, news briefings, community forum, real-time chat, admin verification queue, and editable graphics studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

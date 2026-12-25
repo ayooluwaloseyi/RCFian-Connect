@@ -1,0 +1,569 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email.lower() == 'ayozbam@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isVerifiedVoter() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus == 'verified';
+    }
+
+    function isValidPhone(phone) {
+      return phone is string && phone.size() == 14 && phone.matches('^\\+234[0-9]{10}$');
+    }
+
+    function isValidVin(vin) {
+      return vin is string && vin.size() <= 19 && vin.matches('^([A-Z0-9]{19})?$');
+    }
+
+    function isValidStatus(status) {
+      return status in ['unverified', 'pending', 'verified', 'rejected'];
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'phone', 'state', 'lga', 'verificationStatus', 'role', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'state', 'lga', 'vin', 'pvcStoragePath', 'pvcUrl', 'verificationStatus', 'rejectionReason', 'role', 'createdAt', 'updatedAt', 'reviewedAt', 'reviewedBy']) &&
+        data.uid == userId &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 120 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        isValidPhone(data.phone) &&
+        data.state is string && data.state.size() >= 2 && data.state.size() <= 40 &&
+        data.lga is string && data.lga.size() >= 2 && data.lga.size() <= 80 &&
+        (!('vin' in data) || isValidVin(data.vin)) &&
+        (!('pvcStoragePath' in data) || (data.pvcStoragePath is string && data.pvcStoragePath.size() <= 300)) &&
+        (!('pvcUrl' in data) || (data.pvcUrl is string && data.pvcUrl.size() <= 2000)) &&
+        isValidStatus(data.verificationStatus) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500)) &&
+        data.role in ['member', 'admin'] &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 180));
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'state', 'lga', 'verificationStatus', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'state', 'lga', 'verificationStatus', 'updatedAt']) &&
+        data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120 &&
+        data.state is string && data.state.size() >= 2 && data.state.size() <= 40 &&
+        data.lga is string && data.lga.size() >= 2 && data.lga.size() <= 80 &&
+        isValidStatus(data.verificationStatus);
+    }
+
+    function isValidNewsArticle(data) {
+      return data.keys().hasAll(['title', 'summary', 'body', 'category', 'source', 'publishedAt']) &&
+        data.keys().hasOnly(['title', 'summary', 'body', 'category', 'source', 'imageUrl', 'readMinutes', 'publishedAt', 'featured']) &&
+        data.title is string && data.title.size() >= 4 && data.title.size() <= 180 &&
+        data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 400 &&
+        data.body is string && data.body.size() >= 20 && data.body.size() <= 6000 &&
+        data.category in ['INEC Updates', 'Community', 'Policy', 'Events'] &&
+        data.source is string && data.source.size() >= 2 && data.source.size() <= 100 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 1000)) &&
+        (!('readMinutes' in data) || (data.readMinutes is number && data.readMinutes >= 1 && data.readMinutes <= 60)) &&
+        (!('featured' in data) || data.featured is bool);
+    }
+
+    function isValidNewsArticleRecord(data, articleId) {
+      return data.keys().hasAll(['id', 'title', 'summary', 'content', 'category', 'imageUrl', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'title', 'summary', 'content', 'category', 'imageUrl', 'imageStoragePath', 'source', 'readMinutes', 'createdAt']) &&
+        data.id == articleId &&
+        data.title is string && data.title.size() >= 4 && data.title.size() <= 180 &&
+        data.summary is string && data.summary.size() >= 10 && data.summary.size() <= 400 &&
+        data.content is string && data.content.size() >= 20 && data.content.size() <= 8000 &&
+        data.category in ['INEC Updates', 'National', 'State News', 'Voter Education'] &&
+        data.imageUrl is string && data.imageUrl.size() <= 2000 &&
+        (!('imageStoragePath' in data) || (data.imageStoragePath is string && data.imageStoragePath.size() <= 300)) &&
+        (!('source' in data) || (data.source is string && data.source.size() <= 100)) &&
+        (!('readMinutes' in data) || (data.readMinutes is number && data.readMinutes >= 1 && data.readMinutes <= 60));
+    }
+
+    function isValidForumPost(data) {
+      return data.keys().hasAll(['authorId', 'authorName', 'authorState', 'authorLga', 'topic', 'title', 'body', 'upvoteCount', 'commentCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['authorId', 'authorName', 'authorState', 'authorLga', 'topic', 'title', 'body', 'upvoteCount', 'commentCount', 'createdAt', 'updatedAt']) &&
+        data.authorId is string && isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        data.authorState is string && data.authorState.size() >= 2 && data.authorState.size() <= 40 &&
+        data.authorLga is string && data.authorLga.size() >= 2 && data.authorLga.size() <= 80 &&
+        data.topic in ['Infrastructure', 'Education', 'Elections', 'Healthcare', 'Security', 'Economy'] &&
+        data.title is string && data.title.size() >= 4 && data.title.size() <= 160 &&
+        data.body is string && data.body.size() >= 10 && data.body.size() <= 3000 &&
+        data.upvoteCount is int && data.upvoteCount >= 0 &&
+        data.commentCount is int && data.commentCount >= 0;
+    }
+
+    function isValidForumPostRecord(data, postId) {
+      return data.keys().hasAll(['id', 'authorId', 'authorName', 'authorState', 'authorLga', 'topic', 'title', 'body', 'upvoteCount', 'commentCount', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'authorId', 'authorName', 'authorState', 'authorLga', 'topic', 'title', 'body', 'upvoteCount', 'commentCount', 'createdAt', 'updatedAt']) &&
+        data.id == postId &&
+        data.authorId is string && isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        data.authorState is string && data.authorState.size() >= 2 && data.authorState.size() <= 40 &&
+        data.authorLga is string && data.authorLga.size() >= 2 && data.authorLga.size() <= 80 &&
+        data.topic in ['Infrastructure', 'Education', 'Elections', 'Healthcare', 'Security', 'Economy'] &&
+        data.title is string && data.title.size() >= 4 && data.title.size() <= 160 &&
+        data.body is string && data.body.size() >= 10 && data.body.size() <= 3000 &&
+        data.upvoteCount is int && data.upvoteCount >= 0 &&
+        data.commentCount is int && data.commentCount >= 0;
+    }
+
+    function isValidForumCommentRecord(data, commentId) {
+      return data.keys().hasAll(['id', 'postId', 'authorId', 'authorName', 'authorState', 'body', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'postId', 'authorId', 'authorName', 'authorState', 'body', 'createdAt']) &&
+        data.id == commentId &&
+        data.postId is string && isValidId(data.postId) &&
+        data.authorId is string && isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        data.authorState is string && data.authorState.size() >= 2 && data.authorState.size() <= 40 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1200;
+    }
+
+    function isValidForumUpvoteRecord(data, upvoteId) {
+      return data.keys().hasAll(['postId', 'userId', 'createdAt']) &&
+        data.keys().hasOnly(['postId', 'userId', 'createdAt']) &&
+        data.postId is string && isValidId(data.postId) &&
+        data.userId is string && isValidId(data.userId) &&
+        upvoteId == data.postId + '_' + data.userId;
+    }
+
+    function isValidForumComment(data, postId) {
+      return data.keys().hasAll(['postId', 'authorId', 'authorName', 'authorState', 'body', 'createdAt']) &&
+        data.keys().hasOnly(['postId', 'authorId', 'authorName', 'authorState', 'body', 'createdAt']) &&
+        data.postId == postId &&
+        data.authorId is string && isValidId(data.authorId) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 120 &&
+        data.authorState is string && data.authorState.size() >= 2 && data.authorState.size() <= 40 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1200;
+    }
+
+    function isValidChatMessage(data, channelId) {
+      return data.keys().hasAll(['channelId', 'senderId', 'senderName', 'senderState', 'text', 'createdAt']) &&
+        data.keys().hasOnly(['channelId', 'senderId', 'senderName', 'senderState', 'text', 'createdAt']) &&
+        data.channelId == channelId &&
+        data.senderId is string && isValidId(data.senderId) &&
+        data.senderName is string && data.senderName.size() >= 2 && data.senderName.size() <= 120 &&
+        data.senderState is string && data.senderState.size() >= 2 && data.senderState.size() <= 40 &&
+        data.text is string && data.text.size() >= 1 && data.text.size() <= 1000;
+    }
+
+    // Connection test doc
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Admin registry (read-only by owner or admin; never self-written)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    // Private user PII documents
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() && existing().verificationStatus in ['unverified', 'pending', 'verified', 'rejected'];
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserPrivate(incoming(), userId) &&
+        incoming().email.lower() == request.auth.token.email.lower() &&
+        incoming().verificationStatus in ['unverified', 'pending'] &&
+        incoming().role == 'member' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (!('rejectionReason' in incoming()) || incoming().rejectionReason == '') &&
+        !('reviewedAt' in incoming()) &&
+        !('reviewedBy' in incoming());
+      allow update: if isValidId(userId) && isSignedIn() && isValidUserPrivate(incoming(), userId) && (
+        // Tier 1: Admin Approve / Reject action
+        (isAdmin() &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().reviewedAt == request.time &&
+          incoming().reviewedBy == request.auth.token.email &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'rejectionReason', 'reviewedAt', 'reviewedBy', 'updatedAt']) &&
+          (
+            (incoming().verificationStatus == 'verified' && incoming().rejectionReason == '') ||
+            (incoming().verificationStatus == 'rejected' && incoming().rejectionReason is string && incoming().rejectionReason.size() >= 3)
+          )
+        ) ||
+        // Tier 2: Owner edits own non-verification profile fields
+        (isOwner(userId) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().verificationStatus == existing().verificationStatus &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'state', 'lga', 'updatedAt'])
+        ) ||
+        // Tier 3: Owner submits or re-uploads PVC for verification review
+        (isOwner(userId) &&
+          existing().verificationStatus in ['unverified', 'rejected', 'pending'] &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().role == existing().role &&
+          incoming().verificationStatus == 'pending' &&
+          incoming().rejectionReason == '' &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['vin', 'pvcStoragePath', 'pvcUrl', 'verificationStatus', 'rejectionReason', 'updatedAt'])
+        )
+      );
+      allow delete: if false;
+
+      // Owner-private synced member matches (no raw phone numbers stored)
+      match /syncedContacts/{peerUid} {
+        allow get: if isValidId(userId) && isValidId(peerUid) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().peerUid is string && existing().peerUid.size() >= 1;
+        allow create, update: if isValidId(userId) && isValidId(peerUid) &&
+          isOwner(userId) &&
+          peerUid != userId &&
+          incoming().keys().hasAll(['peerUid', 'displayName', 'state', 'verificationStatus', 'syncedAt']) &&
+          incoming().keys().hasOnly(['peerUid', 'displayName', 'state', 'verificationStatus', 'syncedAt']) &&
+          incoming().peerUid == peerUid &&
+          incoming().displayName is string && incoming().displayName.size() >= 2 && incoming().displayName.size() <= 120 &&
+          incoming().state is string && incoming().state.size() >= 2 && incoming().state.size() <= 40 &&
+          isValidStatus(incoming().verificationStatus) &&
+          incoming().syncedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(peerUid) && isOwner(userId);
+      }
+    }
+
+    // Public non-PII profile summaries
+    match /publicProfiles/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if isSignedIn() && existing().verificationStatus in ['unverified', 'pending', 'verified', 'rejected'];
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidPublicProfile(incoming(), userId) &&
+        incoming().updatedAt == request.time &&
+        incoming().verificationStatus == getAfter(/databases/$(database)/documents/users/$(userId)).data.verificationStatus;
+      allow update: if isValidId(userId) &&
+        (isOwner(userId) || isAdmin()) &&
+        isValidPublicProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().verificationStatus == getAfter(/databases/$(database)/documents/users/$(userId)).data.verificationStatus &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'state', 'lga', 'verificationStatus', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // News briefings (public read, admin write)
+    match /news/{articleId} {
+      allow get: if isValidId(articleId);
+      allow list: if existing().category in ['INEC Updates', 'Community', 'Policy', 'Events'];
+      allow create: if isValidId(articleId) && isAdmin() && isValidNewsArticle(incoming());
+      allow update: if isValidId(articleId) && isAdmin() && isValidNewsArticle(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'body', 'category', 'source', 'imageUrl', 'readMinutes', 'publishedAt', 'featured']);
+      allow delete: if isValidId(articleId) && isAdmin();
+    }
+
+    // news_articles collection (public read, admin-only publish/edit/delete)
+    match /news_articles/{articleId} {
+      allow get: if isValidId(articleId);
+      allow list: if existing().category in ['INEC Updates', 'National', 'State News', 'Voter Education'];
+      allow create: if isValidId(articleId) &&
+        isAdmin() &&
+        isValidNewsArticleRecord(incoming(), articleId) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(articleId) &&
+        isAdmin() &&
+        isValidNewsArticleRecord(incoming(), articleId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'content', 'category', 'imageUrl', 'imageStoragePath', 'source', 'readMinutes']);
+      allow delete: if isValidId(articleId) && isAdmin();
+    }
+
+    // Community Forum posts (public read, verified voters write)
+    match /forumPosts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if existing().topic in ['Infrastructure', 'Education', 'Elections', 'Healthcare', 'Security', 'Economy'];
+      allow create: if isValidId(postId) &&
+        isVerifiedVoter() &&
+        isValidForumPost(incoming()) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().upvoteCount == 0 &&
+        incoming().commentCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(postId) && isVerifiedVoter() && isValidForumPost(incoming()) && (
+        // Author edits title/body/topic
+        (incoming().authorId == existing().authorId &&
+          existing().authorId == request.auth.uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'topic', 'updatedAt'])
+        ) ||
+        // Atomic upvote counter adjustment by verified voter (+/-1)
+        (incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['upvoteCount', 'updatedAt']) &&
+          (
+            (incoming().upvoteCount == existing().upvoteCount + 1 &&
+              existsAfter(/databases/$(database)/documents/forumPosts/$(postId)/upvotes/$(request.auth.uid))) ||
+            (incoming().upvoteCount == existing().upvoteCount - 1 &&
+              !existsAfter(/databases/$(database)/documents/forumPosts/$(postId)/upvotes/$(request.auth.uid)))
+          )
+        ) ||
+        // Atomic comment count increment by verified voter (+1)
+        (incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
+          incoming().commentCount == existing().commentCount + 1
+        )
+      );
+      allow delete: if isValidId(postId) && (isOwner(existing().authorId) || isAdmin());
+
+      // Upvotes subcollection
+      match /upvotes/{userId} {
+        allow get: if isValidId(postId) && isValidId(userId);
+        allow list: if isSignedIn() && existing().uid == request.auth.uid;
+        allow create: if isValidId(postId) && isValidId(userId) &&
+          isVerifiedVoter() &&
+          isOwner(userId) &&
+          incoming().keys().hasAll(['uid', 'createdAt']) &&
+          incoming().keys().hasOnly(['uid', 'createdAt']) &&
+          incoming().uid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/forumPosts/$(postId));
+        allow update: if false;
+        allow delete: if isValidId(postId) && isValidId(userId) && isVerifiedVoter() && isOwner(userId);
+      }
+
+      // Comments subcollection
+      match /comments/{commentId} {
+        allow get: if isValidId(postId) && isValidId(commentId);
+        allow list: if existing().postId == postId;
+        allow create: if isValidId(postId) && isValidId(commentId) &&
+          isVerifiedVoter() &&
+          isValidForumComment(incoming(), postId) &&
+          incoming().authorId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/forumPosts/$(postId));
+        allow update: if false;
+        allow delete: if isValidId(postId) && isValidId(commentId) && (isOwner(existing().authorId) || isAdmin());
+      }
+    }
+
+    // Flat Forum collections: forum_posts, forum_upvotes (one per user/post), forum_comments
+    match /forum_posts/{postId} {
+      allow get: if isValidId(postId);
+      allow list: if existing().topic in ['Infrastructure', 'Education', 'Elections', 'Healthcare', 'Security', 'Economy'];
+      allow create: if isValidId(postId) &&
+        isVerifiedVoter() &&
+        isValidForumPostRecord(incoming(), postId) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().upvoteCount == 0 &&
+        incoming().commentCount == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(postId) && isSignedIn() && isValidForumPostRecord(incoming(), postId) && (
+        // Admin adjusting comment count when removing a comment
+        (isAdmin() &&
+          incoming().id == existing().id &&
+          incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt'])
+        ) ||
+        // Verified voter actions
+        (isVerifiedVoter() &&
+          incoming().id == existing().id &&
+          incoming().authorId == existing().authorId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Author edits title/body/topic
+            (existing().authorId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'topic', 'updatedAt'])
+            ) ||
+            // Atomic upvote counter synced with forum_upvotes/{postId}_{uid}
+            (incoming().diff(existing()).affectedKeys().hasOnly(['upvoteCount', 'updatedAt']) &&
+              (
+                (incoming().upvoteCount == existing().upvoteCount + 1 &&
+                  existsAfter(/databases/$(database)/documents/forum_upvotes/$(postId + '_' + request.auth.uid))) ||
+                (incoming().upvoteCount == existing().upvoteCount - 1 &&
+                  !existsAfter(/databases/$(database)/documents/forum_upvotes/$(postId + '_' + request.auth.uid)))
+              )
+            ) ||
+            // Atomic comment count increment (+1)
+            (incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt']) &&
+              incoming().commentCount == existing().commentCount + 1
+            )
+          )
+        )
+      );
+      allow delete: if isValidId(postId) && isAdmin();
+    }
+
+    match /forum_upvotes/{upvoteId} {
+      allow get: if isValidId(upvoteId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(upvoteId) &&
+        isVerifiedVoter() &&
+        isValidForumUpvoteRecord(incoming(), upvoteId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/forum_posts/$(incoming().postId));
+      allow update: if false;
+      allow delete: if isValidId(upvoteId) && isVerifiedVoter() && existing().userId == request.auth.uid;
+    }
+
+    match /forum_comments/{commentId} {
+      allow get: if isValidId(commentId);
+      allow list: if existing().postId is string && existing().postId.size() >= 1;
+      allow create: if isValidId(commentId) &&
+        isVerifiedVoter() &&
+        isValidForumCommentRecord(incoming(), commentId) &&
+        incoming().authorId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/forum_posts/$(incoming().postId));
+      allow update: if false;
+      allow delete: if isValidId(commentId) && isAdmin();
+    }
+
+    // Real-time chat rooms (public read, verified voters send)
+    match /chatChannels/{channelId}/messages/{messageId} {
+      allow get: if isValidId(channelId) && isValidId(messageId);
+      allow list: if existing().channelId == channelId;
+      allow create: if isValidId(channelId) && isValidId(messageId) &&
+        isVerifiedVoter() &&
+        channelId in ['general', 'youth-campus', 'state-coordinators', 'election-watch'] &&
+        isValidChatMessage(incoming(), channelId) &&
+        incoming().senderId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(channelId) && isValidId(messageId) && (isOwner(existing().senderId) || isAdmin());
+    }
+
+    // Real-time national & state chat rooms
+    match /chat_messages/{messageId} {
+      allow get: if isValidId(messageId);
+      allow list: if existing().roomId is string && existing().roomId.size() >= 1;
+      allow create: if isValidId(messageId) &&
+        isVerifiedVoter() &&
+        incoming().keys().hasAll(['id', 'roomId', 'roomName', 'senderId', 'senderName', 'senderState', 'text', 'createdAt']) &&
+        incoming().keys().hasOnly(['id', 'roomId', 'roomName', 'senderId', 'senderName', 'senderState', 'text', 'createdAt']) &&
+        incoming().id == messageId &&
+        incoming().roomId is string && incoming().roomId.size() >= 2 && incoming().roomId.size() <= 64 &&
+        incoming().roomName is string && incoming().roomName.size() >= 2 && incoming().roomName.size() <= 80 &&
+        incoming().senderId == request.auth.uid &&
+        incoming().senderName is string && incoming().senderName.size() >= 2 && incoming().senderName.size() <= 120 &&
+        incoming().senderState is string && incoming().senderState.size() >= 2 && incoming().senderState.size() <= 40 &&
+        incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1000 &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && isAdmin();
+    }
+
+    // Private 1-on-1 direct messages (strict participant isolation)
+    match /direct_messages/{messageId} {
+      allow get: if isValidId(messageId) && isSignedIn() && (request.auth.uid in existing().participants || isAdmin());
+      allow list: if isSignedIn() && request.auth.uid in existing().participants;
+      allow create: if isValidId(messageId) &&
+        isVerifiedVoter() &&
+        incoming().keys().hasAll(['id', 'threadId', 'participants', 'senderId', 'senderName', 'senderState', 'recipientId', 'recipientName', 'text', 'createdAt']) &&
+        incoming().keys().hasOnly(['id', 'threadId', 'participants', 'senderId', 'senderName', 'senderState', 'recipientId', 'recipientName', 'text', 'createdAt']) &&
+        incoming().id == messageId &&
+        incoming().threadId is string && incoming().threadId.size() >= 5 && incoming().threadId.size() <= 260 &&
+        incoming().participants is list && incoming().participants.size() == 2 &&
+        incoming().participants[0] is string && isValidId(incoming().participants[0]) &&
+        incoming().participants[1] is string && isValidId(incoming().participants[1]) &&
+        incoming().participants[0] != incoming().participants[1] &&
+        request.auth.uid in incoming().participants &&
+        incoming().recipientId is string && isValidId(incoming().recipientId) &&
+        incoming().recipientId in incoming().participants &&
+        incoming().senderId == request.auth.uid &&
+        incoming().senderName is string && incoming().senderName.size() >= 2 && incoming().senderName.size() <= 120 &&
+        incoming().senderState is string && incoming().senderState.size() >= 2 && incoming().senderState.size() <= 40 &&
+        incoming().recipientName is string && incoming().recipientName.size() >= 2 && incoming().recipientName.size() <= 120 &&
+        incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 1000 &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(messageId) && (isAdmin() || isOwner(existing().senderId));
+    }
+
+    // Message moderation reports (members submit, admin reviews)
+    match /message_reports/{reportId} {
+      allow get: if isValidId(reportId) && isAdmin();
+      allow list: if isAdmin() && existing().messageCollection in ['chat_messages', 'direct_messages'];
+      allow create: if isValidId(reportId) &&
+        isSignedIn() &&
+        incoming().keys().hasAll(['id', 'messageId', 'messageCollection', 'roomOrThreadId', 'messagePreview', 'reporterId', 'reason', 'createdAt']) &&
+        incoming().keys().hasOnly(['id', 'messageId', 'messageCollection', 'roomOrThreadId', 'messagePreview', 'reporterId', 'reason', 'createdAt']) &&
+        incoming().id == reportId &&
+        incoming().messageId is string && isValidId(incoming().messageId) &&
+        incoming().messageCollection in ['chat_messages', 'direct_messages'] &&
+        incoming().roomOrThreadId is string && incoming().roomOrThreadId.size() >= 1 && incoming().roomOrThreadId.size() <= 260 &&
+        incoming().messagePreview is string && incoming().messagePreview.size() <= 280 &&
+        incoming().reporterId == request.auth.uid &&
+        incoming().reason is string && incoming().reason.size() >= 3 && incoming().reason.size() <= 300 &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // Privacy-safe SHA-256 contact lookup index (get-only, never listable)
+    match /contact_hashes/{phoneHash} {
+      allow get: if isSignedIn() && phoneHash.matches('^[a-f0-9]{64}$');
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        phoneHash.matches('^[a-f0-9]{64}$') &&
+        incoming().keys().hasAll(['uid', 'displayName', 'state', 'verificationStatus']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'state', 'verificationStatus']) &&
+        incoming().uid == request.auth.uid &&
+        incoming().displayName is string && incoming().displayName.size() >= 2 && incoming().displayName.size() <= 120 &&
+        incoming().state is string && incoming().state.size() >= 2 && incoming().state.size() <= 40 &&
+        incoming().verificationStatus in ['unverified', 'pending', 'verified', 'rejected'] &&
+        incoming().verificationStatus == getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.verificationStatus;
+      allow update: if isSignedIn() &&
+        phoneHash.matches('^[a-f0-9]{64}$') &&
+        (isOwner(existing().uid) || isAdmin()) &&
+        incoming().keys().hasAll(['uid', 'displayName', 'state', 'verificationStatus']) &&
+        incoming().keys().hasOnly(['uid', 'displayName', 'state', 'verificationStatus']) &&
+        incoming().uid == existing().uid &&
+        incoming().displayName is string && incoming().displayName.size() >= 2 && incoming().displayName.size() <= 120 &&
+        incoming().state is string && incoming().state.size() >= 2 && incoming().state.size() <= 40 &&
+        incoming().verificationStatus in ['unverified', 'pending', 'verified', 'rejected'] &&
+        incoming().verificationStatus == getAfter(/databases/$(database)/documents/users/$(existing().uid)).data.verificationStatus;
+      allow delete: if phoneHash.matches('^[a-f0-9]{64}$') && isOwner(existing().uid);
+    }
+  }
+}

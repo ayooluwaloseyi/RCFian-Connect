@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account record containing PII and PVC voter verification fields.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 180 },
+        "phone": { "type": "string", "pattern": "^\\+234[0-9]{10}$", "maxLength": 14 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "lga": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "vin": { "type": "string", "maxLength": 19, "pattern": "^([A-Z0-9]{19})?$" },
+        "pvcStoragePath": { "type": "string", "maxLength": 300 },
+        "pvcUrl": { "type": "string", "maxLength": 2000 },
+        "verificationStatus": { "type": "string", "enum": ["unverified", "pending", "verified", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["member", "admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "reviewedBy": { "type": "string", "maxLength": 180 }
+      },
+      "required": ["uid", "fullName", "email", "phone", "state", "lga", "verificationStatus", "role", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Public non-PII profile summary displayed beside forum posts, comments, and chat messages.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "lga": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "verificationStatus": { "type": "string", "enum": ["unverified", "pending", "verified", "rejected"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "state", "lga", "verificationStatus", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted administrator membership document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 180 },
+        "grantedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "grantedAt"]
+    },
+    "NewsArticle": {
+      "title": "NewsArticle",
+      "description": "Curated news briefing, election update, national, or state news article.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 4, "maxLength": 180 },
+        "summary": { "type": "string", "minLength": 10, "maxLength": 400 },
+        "content": { "type": "string", "minLength": 20, "maxLength": 8000 },
+        "category": { "type": "string", "enum": ["INEC Updates", "National", "State News", "Voter Education"] },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "imageStoragePath": { "type": "string", "maxLength": 300 },
+        "source": { "type": "string", "maxLength": 100 },
+        "readMinutes": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "summary", "content", "category", "imageUrl", "createdAt"]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "Community forum discussion authored by a verified voter.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "authorState": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "authorLga": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "topic": { "type": "string", "enum": ["Infrastructure", "Education", "Elections", "Healthcare", "Security", "Economy"] },
+        "title": { "type": "string", "minLength": 4, "maxLength": 160 },
+        "body": { "type": "string", "minLength": 10, "maxLength": 3000 },
+        "upvoteCount": { "type": "number" },
+        "commentCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorName", "authorState", "authorLga", "topic", "title", "body", "upvoteCount", "commentCount", "createdAt", "updatedAt"]
+    },
+    "ForumUpvote": {
+      "title": "ForumUpvote",
+      "description": "One upvote per verified voter per forum post, keyed as {postId}_{userId}.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "createdAt"]
+    },
+    "ForumComment": {
+      "title": "ForumComment",
+      "description": "Reply comment authored by a verified voter on a forum post.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "authorState": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "authorId", "authorName", "authorState", "body", "createdAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time message sent by a verified voter inside a national or state chat room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roomName": { "type": "string", "maxLength": 80 },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "senderState": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roomId", "roomName", "senderId", "senderName", "senderState", "text", "createdAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Private 1-on-1 direct message between two matched members.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "maxLength": 260 },
+        "participants": { "type": "array" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "senderState": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "text": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "threadId", "participants", "senderId", "senderName", "senderState", "recipientId", "recipientName", "text", "createdAt"]
+    },
+    "MessageReport": {
+      "title": "MessageReport",
+      "description": "Member report submitted against a chat or direct message for admin review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "messageCollection": { "type": "string", "enum": ["chat_messages", "direct_messages"] },
+        "roomOrThreadId": { "type": "string", "maxLength": 260 },
+        "messagePreview": { "type": "string", "maxLength": 280 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 3, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "messageId", "messageCollection", "roomOrThreadId", "messagePreview", "reporterId", "reason", "createdAt"]
+    },
+    "ContactHash": {
+      "title": "ContactHash",
+      "description": "Non-enumerable SHA-256 hash of normalized +234 phone number enabling privacy-safe contact matching.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "state": { "type": "string", "maxLength": 40 },
+        "verificationStatus": { "type": "string", "enum": ["unverified", "pending", "verified", "rejected"] }
+      },
+      "required": ["uid", "displayName", "state", "verificationStatus"]
+    },
+    "SyncedContact": {
+      "title": "SyncedContact",
+      "description": "Matched RCFian Connect member saved under a user's private synced contacts list (stores no raw phone numbers or unmatched address books).",
+      "type": "object",
+      "properties": {
+        "peerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "state": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "verificationStatus": { "type": "string", "enum": ["unverified", "pending", "verified", "rejected"] },
+        "syncedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["peerUid", "displayName", "state", "verificationStatus", "syncedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserPrivate" },
+      "description": "Private user account records containing phone, email, VIN, and PVC upload references."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "PublicProfile" },
+      "description": "Public non-PII profile summaries."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "AdminRecord" },
+      "description": "Trusted administrator membership registry."
+    },
+    "/news_articles/{articleId}": {
+      "schema": { "$ref": "NewsArticle" },
+      "description": "Public news articles backed by Firestore with admin-only publishing."
+    },
+    "/forum_posts/{postId}": {
+      "schema": { "$ref": "ForumPost" },
+      "description": "Community forum discussions writable only by verified voters, deletable by admin."
+    },
+    "/forum_upvotes/{upvoteId}": {
+      "schema": { "$ref": "ForumUpvote" },
+      "description": "One upvote per verified voter per post, keyed deterministically as {postId}_{userId}."
+    },
+    "/forum_comments/{commentId}": {
+      "schema": { "$ref": "ForumComment" },
+      "description": "Replies linked by postId, writable only by verified voters, deletable by admin."
+    },
+    "/chat_messages/{messageId}": {
+      "schema": { "$ref": "ChatMessage" },
+      "description": "Real-time national and Nigerian state room messages writable by verified voters."
+    },
+    "/direct_messages/{messageId}": {
+      "schema": { "$ref": "DirectMessage" },
+      "description": "Private 1-on-1 direct messages readable only by thread participants."
+    },
+    "/message_reports/{reportId}": {
+      "schema": { "$ref": "MessageReport" },
+      "description": "Admin-only moderation reports submitted by members."
+    },
+    "/contact_hashes/{phoneHash}": {
+      "schema": { "$ref": "ContactHash" },
+      "description": "Get-only SHA-256 hash lookup for privacy-safe contact matching."
+    },
+    "/users/{userId}/syncedContacts/{peerUid}": {
+      "schema": { "$ref": "SyncedContact" },
+      "description": "Owner-private list of matched RCFian Connect members from contact sync without storing raw phone numbers."
+    }
+  }
+}
